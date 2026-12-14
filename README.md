@@ -73,6 +73,9 @@ After deployment, set `MARKET_ID` and run `npm run indexer` alongside the keeper
 
 ## Verification
 
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs on pushes and pull requests and supports manual runs. The contracts job checks Rust formatting, native tests, Wasm builds and host tests. The web job checks the SQLite indexer, type-checks and builds the frontend, then runs Chromium against the production bundle. Neither job signs transactions or needs credentials.
+
+
 Use Rust 1.100.1, the wasm32v1-none target, Stellar CLI 30.0.1, Soroban SDK 30.0.0 and Stellar JS SDK 17.4.0. Use Git Bash on Windows.
 
 ```sh
