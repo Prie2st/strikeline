@@ -1,4 +1,11 @@
 use super::*;
+impl Pool {
+    pub(super) fn save(&self, e: &Env) {
+        assert!(self.owed >= 0 && self.owed <= self.locked && self.locked <= self.cash);
+        assert!(self.shares >= 0 && (self.shares == 0) == (self.cash == self.owed));
+        write(e, &Key::Pool, self)
+    }
+}
 #[contractimpl]
 impl Strikeline {
     pub fn pool(e: Env) -> Pool {
@@ -24,7 +31,7 @@ impl Strikeline {
         let received = Self::balance(e.clone(), to.clone()) + amount;
         write(&e, &Key::Balance(to), &received);
     }
-    pub fn deposit(e: Env, user: Address, amount: i128) -> i128 {
+    pub fn deposit(e: Env, user: Address, amount: i128, min_shares: i128) -> i128 {
         user.require_auth();
         assert!(amount >= USD);
         let mut p = Self::pool(e.clone());
@@ -33,31 +40,32 @@ impl Strikeline {
         } else {
             amount * p.shares / (p.cash - p.owed)
         };
-        assert!(minted > 0);
+        assert!(min_shares > 0 && minted >= min_shares, "minimum shares");
         transfer(&e, &user, &e.current_contract_address(), amount);
         let balance = Self::balance(e.clone(), user.clone());
         p.cash += amount;
         p.shares += minted;
         write(&e, &Key::Balance(user), &(balance + minted));
-        write(&e, &Key::Pool, &p);
+        p.save(&e);
         minted
     }
-    pub fn withdraw(e: Env, user: Address, shares: i128) -> i128 {
+    pub fn withdraw(e: Env, user: Address, shares: i128, min_amount: i128) -> i128 {
         user.require_auth();
         let balance = Self::balance(e.clone(), user.clone());
         assert!(shares > 0 && shares <= balance);
         let mut p = Self::pool(e.clone());
-        let amount = shares * (p.cash - p.owed) / p.shares;
+        // Only the free portion is guaranteed to survive all pending outcomes.
+        // Never leave a potential reserve release with no shareholders.
         assert!(
-            amount > 0
-                && amount <= p.cash - p.locked
-                && (p.locked == p.owed || amount < p.cash - p.locked),
-            "locked"
+            shares < p.shares || p.locked == p.owed,
+            "last exit while pending"
         );
+        let amount = shares * (p.cash - p.locked) / p.shares;
+        assert!(min_amount > 0 && amount >= min_amount, "minimum withdrawal");
         p.cash -= amount;
         p.shares -= shares;
         write(&e, &Key::Balance(user.clone()), &(balance - shares));
-        write(&e, &Key::Pool, &p);
+        p.save(&e);
         transfer(&e, &e.current_contract_address(), &user, amount);
         amount
     }

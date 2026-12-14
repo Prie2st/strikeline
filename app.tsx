@@ -33,6 +33,7 @@ import {
   type Arg,
 } from "./chain";
 import {
+  vaultOutput,
   spots,
   steps,
   round,
@@ -221,6 +222,10 @@ function App() {
   }, [spot, symbol, end, stamp, data.length > 1]);
   const { pool, balance, trades } = state;
   const nav = pool.shares ? (pool.cash - pool.owed) / pool.shares : 1;
+  const output = vaultOutput(pool, Number(quantity), !!vaultTab);
+  const minimum = output
+    ? Math.max(1, Math.floor(Math.round(output * 1e7) * 0.995)) / 1e7
+    : 0;
   function save(s: State) {
     localStorage.setItem(storage, JSON.stringify(s));
     update(s);
@@ -335,10 +340,21 @@ function App() {
       throw Error(
         "Check amount. Minimum deposit is 1 USDC. Use up to 7 decimals.",
       );
+    if (!output)
+      throw Error("This amount would return less than one base unit.");
+    if (vaultTab && n === pool.shares && pool.locked > pool.owed)
+      throw Error(
+        "Wait for all open positions to resolve before the last withdrawal.",
+      );
     if (live)
-      return submit(vaultTab ? "withdraw" : "deposit", addr(user), usd(n));
-    const value = vaultTab ? -n * nav : n,
-      shares = value / nav;
+      return submit(
+        vaultTab ? "withdraw" : "deposit",
+        addr(user),
+        usd(n),
+        usd(minimum),
+      );
+    const value = vaultTab ? -output : n,
+      shares = vaultTab ? -n : output;
     if (
       value > state.wallet ||
       -value > pool.cash - pool.locked ||
@@ -794,10 +810,19 @@ function App() {
                   onChange={(e) => enter(e.target.value)}
                 />
                 <p>
-                  Receive approximately{" "}
-                  {fmt(vaultTab ? +quantity * nav : +quantity / nav, 5)}{" "}
+                  Receive approximately {fmt(output, 7)}{" "}
                   {vaultTab ? "USDC" : "shares"}.
                 </p>
+                <small>
+                  Minimum received · {fmt(minimum, 7)}{" "}
+                  {vaultTab ? "USDC" : "shares"} (0.5% tolerance)
+                </small>
+                {vaultTab === 1 && pool.locked > pool.owed && (
+                  <p>
+                    Withdrawing now gives up your share of any reserves released
+                    later.
+                  </p>
+                )}
                 {cta(vaultTab ? "Withdraw" : "Deposit", fund)}
               </section>
             </div>

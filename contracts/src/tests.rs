@@ -8,12 +8,31 @@ use soroban_sdk::{
 struct Mock;
 #[contractimpl]
 impl Mock {
+    pub fn decimals() -> u32 {
+        14
+    }
+    pub fn resolution() -> u32 {
+        300
+    }
+    pub fn base() -> Asset {
+        Asset::Other(symbol_short!("USD"))
+    }
     pub fn prices(e: Env, _asset: Asset, records: u32) -> Option<Vec<PriceData>> {
         let mut out = Vec::new(&e);
+        let fault: u32 = e.storage().instance().get(&2u32).unwrap_or(0);
         for i in 0..=records {
             out.push_back(PriceData {
-                price: 100 * Q,
-                timestamp: 6000 - i as u64 * 300,
+                price: if fault == 4 { 0 } else { 100 * Q },
+                timestamp: match fault {
+                    1 => 6001,
+                    2 if i == 4 => 5100,
+                    3 => 6300,
+                    _ => 6000,
+                } - if fault == 2 && i == 4 {
+                    0
+                } else {
+                    i as u64 * 300
+                },
             })
         }
         Some(out)
@@ -66,7 +85,7 @@ fn setup() -> Fixture {
         },),
     );
     let c = StrikelineClient::new(&e, &id);
-    assert_eq!(c.deposit(&user, &(1000 * USD)), 1000 * USD);
+    assert_eq!(c.deposit(&user, &(1000 * USD), &1), 1000 * USD);
     c.create(&symbol_short!("BTC"), &6900);
     Fixture {
         e,
@@ -104,7 +123,7 @@ fn lifecycle() {
         c.buy(u, o, &cost);
     }
     assert_eq!(c.pool().locked, 30 * USD);
-    assert!(c.try_withdraw(u, &(1000 * USD)).is_err());
+    assert!(c.try_withdraw(u, &(1000 * USD), &1).is_err());
     assert!(c.try_redeem(u, &0).is_err());
     assert!(c.try_settle(&a.asset, &6900).is_err());
     f.e.ledger().set_timestamp(7200);
@@ -119,7 +138,7 @@ fn lifecycle() {
     c.redeem(u, &2);
     assert!(c.try_redeem(u, &0).is_err());
     assert_eq!(c.pool().locked, 0);
-    assert_eq!(c.withdraw(u, &(1000 * USD)), 980 * USD + fees);
+    assert_eq!(c.withdraw(u, &(1000 * USD), &1), 980 * USD + fees);
     assert_eq!(token::Client::new(&f.e, &f.token).balance(u), 10000 * USD);
 }
 #[test]
@@ -177,9 +196,9 @@ fn shares_follow_ownership_and_nav() {
     f.e.ledger().set_timestamp(6900);
     c.settle(&a.asset, &6900);
     c.resolve(&f.user, &0);
-    let received = c.withdraw(&other, &(100 * USD));
+    let received = c.withdraw(&other, &(100 * USD), &1);
     assert_eq!(received, 100 * USD + premium / 10);
-    assert!(c.deposit(&other, &received) < received);
+    assert!(c.deposit(&other, &received, &1) < received);
 }
 #[test]
 fn equality_goes_to_below() {
@@ -191,4 +210,61 @@ fn equality_goes_to_below() {
     };
     assert!(!above.wins(100 * Q) && below.wins(100 * Q));
     assert!(!range.wins(100 * Q) && range.wins(102 * Q) && !range.wins(103 * Q));
+}
+
+#[test]
+fn pending_risk_is_shared_and_minimums_are_atomic() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let second = Address::generate(&f.e);
+    c.transfer(&f.user, &second, &(500 * USD));
+    let o = order(symbol_short!("Above"));
+    let premium = c.quote(&o);
+    c.buy(&f.user, &o, &premium);
+    let free = 1000 * USD + premium - 10 * USD;
+    assert!(c
+        .try_withdraw(&second, &(500 * USD), &(free / 2 + 1))
+        .is_err());
+    assert_eq!(c.balance(&second), 500 * USD);
+    assert!(c.try_deposit(&f.user, &USD, &USD).is_err());
+    assert_eq!(c.pool().shares, 1000 * USD);
+    assert_eq!(c.withdraw(&second, &(500 * USD), &(free / 2)), free / 2);
+    assert!(c.try_withdraw(&f.user, &(500 * USD), &1).is_err());
+    f.e.ledger().set_timestamp(6900);
+    c.settle(&o.asset, &6900);
+    assert!(c.resolve(&f.user, &0));
+    assert_eq!(c.withdraw(&f.user, &(500 * USD), &1), free - free / 2);
+    assert_eq!(c.pool().cash, 10 * USD);
+    c.redeem(&f.user, &0);
+    assert_eq!(c.pool().cash, 0);
+    assert_eq!(c.deposit(&f.user, &USD, &USD), USD);
+}
+
+#[test]
+fn malformed_history_cannot_charge_buyer() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let o = order(symbol_short!("Above"));
+    for fault in 1u32..=4 {
+        f.e.as_contract(&f.feed, || f.e.storage().instance().set(&2u32, &fault));
+        assert!(c.try_buy(&f.user, &o, &(10 * USD)).is_err());
+        assert_eq!(c.pool().cash, 1000 * USD);
+        assert_eq!(c.count(&f.user), 0);
+    }
+}
+#[test]
+fn unauthorized_mutations_fail() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    f.e.set_auths(&[]);
+    assert!(c
+        .try_transfer(&f.user, &Address::generate(&f.e), &USD)
+        .is_err());
+    assert!(c.try_withdraw(&f.user, &USD, &1).is_err());
+    assert!(c.try_deposit(&f.user, &USD, &1).is_err());
+    assert!(c
+        .try_buy(&f.user, &order(symbol_short!("Below")), &(10 * USD))
+        .is_err());
+    assert!(c.try_set_floor(&symbol_short!("BTC"), &Q).is_err());
+    assert_eq!(c.balance(&f.user), 1000 * USD);
 }

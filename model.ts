@@ -164,3 +164,25 @@ export async function quote(o: Order, spot: number, now: number) {
     1e7
   );
 }
+
+// Mirror Soroban's integer division. A withdrawal relinquishes any future
+// release of the burned shares' part of unresolved reserves.
+export function vaultOutput(pool: Pool, value: number, withdraw: boolean) {
+  const scale = (n: number) => Math.round(n * 1e7);
+  const values = [value, pool.cash, pool.shares, pool.locked, pool.owed].map(
+    scale,
+  );
+  if (
+    value <= 0 ||
+    round(value) !== value ||
+    !values.every(Number.isSafeInteger)
+  )
+    return 0;
+  const [n, cash, supply, locked, owed] = values.map(BigInt);
+  if (!supply) return withdraw ? 0 : value;
+  if (owed > locked || locked > cash || owed === cash) return 0;
+  const out = withdraw
+    ? (n * (cash - locked)) / supply
+    : (n * supply) / (cash - owed);
+  return Number.isSafeInteger(Number(out)) ? dollars(out) : 0;
+}

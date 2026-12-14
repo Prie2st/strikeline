@@ -118,6 +118,11 @@ fn limit(e: &Env, o: &Order, k: i128, cap: i128) {
 impl Strikeline {
     pub fn __constructor(e: Env, cfg: Config) {
         assert_eq!(token::Client::new(&e, &cfg.token).decimals(), 7);
+        oracle::validate(&e, &cfg.feed);
+        if let Some(backup) = &cfg.backup {
+            assert!(backup != &cfg.feed);
+            oracle::validate(&e, backup);
+        }
         write(&e, &Key::Config, &cfg);
         write(
             &e,
@@ -166,7 +171,11 @@ impl Strikeline {
             o.expiry > now + 120 && read::<i128>(&e, &market(&o)) == Some(0),
             "closed"
         );
-        assert!(o.units > 0);
+        assert!(
+            o.units > 0
+                && (1..=oracle::MAX_PRICE).contains(&o.strike)
+                && o.upper <= oracle::MAX_PRICE
+        );
         let (spot, v) = oracle::recent(
             &e,
             &config(&e).feed,
@@ -211,7 +220,7 @@ impl Strikeline {
         p.cash += cost;
         p.locked += o.payout();
         p.fees += cost;
-        write(&e, &Key::Pool, &p);
+        p.save(&e);
         let id = Self::count(e.clone(), user.clone());
         Bought {
             user: user.clone(),
@@ -258,7 +267,7 @@ impl Strikeline {
                 p.locked -= pos.order.payout()
             }
             pos.resolved = true;
-            write(&e, &Key::Pool, &p);
+            p.save(&e);
             write(&e, &Key::Trade(user, id), &pos)
         }
         won
@@ -273,7 +282,7 @@ impl Strikeline {
         p.locked -= amount;
         p.owed -= amount;
         pos.paid = true;
-        write(&e, &Key::Pool, &p);
+        p.save(&e);
         write(&e, &Key::Trade(user.clone(), id), &pos);
         transfer(&e, &e.current_contract_address(), &user, amount)
     }
