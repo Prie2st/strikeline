@@ -1,5 +1,5 @@
 [workspace]
-members = ["pricing","contracts"]
+members = ["pricing","contracts","token"]
 resolver = "2"
 
 [profile.release]
