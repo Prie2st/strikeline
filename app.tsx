@@ -1,0 +1,831 @@
+import React, { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  ArrowRight,
+  Shield,
+  ChartNoAxesCombined,
+  Wallet,
+  ChevronDown,
+  Clock3,
+  Layers,
+  Minus,
+  Plus,
+  X,
+  Check,
+  Activity,
+  Info,
+  Settings2,
+  RotateCcw,
+  Bitcoin,
+} from "lucide-react";
+import "@fontsource-variable/inter";
+import "./style.css";
+import {
+  assets,
+  periods,
+  expiry,
+  addr,
+  uint,
+  usd,
+  send,
+  type Arg,
+} from "./chain";
+import {
+  spots,
+  steps,
+  round,
+  type State,
+  type Order,
+  history,
+  snapshot,
+  encode,
+  initial,
+  live,
+  market,
+  quote,
+  simulated,
+  won,
+  type Point,
+} from "./model";
+import { Chart, clock, fmt } from "./Chart";
+const now = () => Math.floor(Date.now() / 1000);
+const names = ["Bitcoin", "Ethereum", "Stellar"],
+  labels = ["15m", "1h", "4h", "1d"];
+const storage = "strikeline-local-1";
+const short = (u: string) =>
+  u.length > 15 ? u.slice(0, 5) + "…" + u.slice(-4) : u;
+function Switch({
+  items,
+  value,
+  onChange,
+}: {
+  items: string[];
+  value: number;
+  onChange: (i: number) => void;
+}) {
+  return (
+    <div className="switch">
+      {items.map((v, i) => (
+        <button
+          key={v}
+          className={value === i ? "active" : ""}
+          onClick={() => onChange(i)}
+        >
+          {v}
+        </button>
+      ))}
+    </div>
+  );
+}
+function Coin({ i }: { i: number }) {
+  return (
+    <span aria-hidden="true" className={"coin c" + i}>
+      {[<Bitcoin size={26} strokeWidth={2.8} />, "♦", "✦"][i]}
+    </span>
+  );
+}
+function App() {
+  const [page, go] = useState(0),
+    [asset, choose] = useState(0),
+    [menu, open] = useState(false),
+    [frame, zoom] = useState(live ? 2 : 3),
+    [period, duration] = useState(1),
+    [mode, predict] = useState(0),
+    [side, direction] = useState("Below");
+  const [offset, move] = useState(-1),
+    [gap, widen] = useState(2),
+    [amount, input] = useState("100"),
+    [slip, limit] = useState("1"),
+    [settings, toggle] = useState(false);
+  const [state, update] = useState<State>(() =>
+    live
+      ? { ...initial, pool: { ...initial.pool, cash: 0, shares: 0 } }
+      : JSON.parse(localStorage.getItem(storage) || "null") || initial,
+  );
+  const [user, login] = useState(""),
+    [busy, wait] = useState(false),
+    [message, notify] = useState(""),
+    [time, tick] = useState(now),
+    [revision, reload] = useState(0);
+  const [rows, setRows] = useState<Point[]>([]),
+    [cost, setCost] = useState<number>(),
+    [prices, setPrices] = useState<number[][]>([]);
+  const [vaultTab, tab] = useState(0),
+    [quantity, enter] = useState("500");
+  const symbol = assets[asset],
+    step = steps[asset],
+    digits = asset === 2 ? 4 : 2;
+  const bucket = Math.floor(time / 300) * 300;
+  useEffect(() => {
+    const t = setInterval(() => tick(now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (!live) return;
+    let active = true;
+    snapshot(user)
+      .then((s) => active && update(s))
+      .catch(
+        () =>
+          active &&
+          notify("Testnet data unavailable. Check the contract configuration."),
+      );
+    return () => {
+      active = false;
+    };
+  }, [user, revision, Math.floor(time / 60)]);
+  useEffect(() => {
+    if (!live) return;
+    let active = true;
+    setRows([]);
+    history(symbol)
+      .then((r) => active && setRows(r))
+      .catch(() => active && notify("Reflector history unavailable"));
+    return () => {
+      active = false;
+    };
+  }, [symbol, bucket]);
+  const frames = live ? ["15m", "30m", "1h"] : ["15m", "1h", "4h", "1D"];
+  const data = (live ? rows : simulated(asset, bucket)).slice(
+    -(live ? [4, 7, 13] : [4, 13, 49, 289])[frame],
+  );
+  const spot = data.at(-1)?.p ?? spots[asset],
+    change = (spot / (data[0]?.p || spot) - 1) * 100;
+  const strikeAt = (n: number) => round((Math.round(spot / step) + n) * step);
+  const strike = strikeAt(offset),
+    upper = side === "Range" ? strikeAt(offset + gap) : 0;
+  const p = periods[period],
+    end = live ? expiry(time, p) : bucket + p;
+  const units = Number(amount),
+    valid =
+      Number.isSafeInteger(units) &&
+      units > 0 &&
+      units <= 4294967295 &&
+      strike > 0 &&
+      Number(slip) >= 0 &&
+      Number(slip) <= 20 &&
+      !!slip &&
+      end - time > 120 &&
+      data.length > 1;
+  const order: Order = {
+    asset: symbol,
+    expiry: end,
+    units,
+    strike,
+    upper,
+    side,
+  };
+  const ladder = [2, 1, 0, -1, -2];
+  const stamp = Math.floor(time / 30);
+  useEffect(() => {
+    let active = true;
+    setCost(undefined);
+    if (valid) {
+      const timer = setTimeout(
+        () =>
+          quote(order, spot, time)
+            .then((n) => active && setCost(n))
+            .catch(() => active && setCost(undefined)),
+        live ? 300 : 0,
+      );
+      return () => {
+        active = false;
+        clearTimeout(timer);
+      };
+    }
+  }, [strike, upper, side, end, symbol, units, valid, spot, stamp]);
+  useEffect(() => {
+    let active = true;
+    setPrices([]);
+    if (data.length > 1 && end - time > 120)
+      Promise.all(
+        ladder.map((k) =>
+          Promise.all(
+            ["Below", "Above"].map((side) =>
+              quote(
+                { ...order, strike: strikeAt(k), side, upper: 0, units: 1 },
+                spot,
+                time,
+              ),
+            ),
+          ),
+        ),
+      )
+        .then((v) => active && setPrices(v))
+        .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [spot, symbol, end, stamp, data.length > 1]);
+  const { pool, balance, trades } = state;
+  const nav = pool.shares ? (pool.cash - pool.owed) / pool.shares : 1;
+  function save(s: State) {
+    localStorage.setItem(storage, JSON.stringify(s));
+    update(s);
+  }
+  async function action(fn: () => Promise<void>) {
+    wait(true);
+    notify("");
+    try {
+      await fn();
+    } catch (e) {
+      notify(e instanceof Error ? e.message.slice(0, 180) : "Action cancelled");
+    } finally {
+      wait(false);
+    }
+  }
+  async function connect() {
+    if (user) {
+      if (live) await (await import("./wallet")).disconnect();
+      login("");
+      return;
+    }
+    login(live ? await (await import("./wallet")).connect() : "Demo wallet");
+  }
+  async function submit(method: string, ...args: Arg[]) {
+    const hash = await send(
+      market,
+      user,
+      (await import("./wallet")).sign,
+      method,
+      ...args,
+    );
+    reload((v) => v + 1);
+    notify("Confirmed on testnet · " + hash);
+  }
+  async function buy() {
+    if (!cost || !valid) return;
+    if (live)
+      await submit(
+        "buy",
+        addr(user),
+        encode(order),
+        usd(cost * (1 + Number(slip) / 100)),
+      );
+    else {
+      if (cost > state.wallet) throw Error("Insufficient demo USDC");
+      const open = trades.filter((t) => t.asset === symbol && t.expiry === end);
+      const equity = pool.cash - pool.owed;
+      if (
+        pool.cash - pool.locked < units ||
+        open.reduce((v, t) => v + t.units, units) > equity / 5 ||
+        [strike, upper].some(
+          (k) =>
+            k &&
+            open.reduce(
+              (v, t) => v + ([t.strike, t.upper].includes(k) ? t.units : 0),
+              units,
+            ) >
+              equity / 20,
+        )
+      )
+        throw Error(
+          "Vault risk limit reached. Reduce the payout or choose another expiry.",
+        );
+      save({
+        ...state,
+        wallet: state.wallet - cost,
+        pool: {
+          ...pool,
+          cash: pool.cash + cost,
+          fees: pool.fees + cost,
+          locked: pool.locked + units,
+        },
+        trades: [{ ...order, cost, id: trades.length, paid: false }, ...trades],
+      });
+      notify("Demo position opened. Simulate the expiry in Portfolio.");
+    }
+    go(1);
+  }
+  function settle(id: number) {
+    const target = trades.find((t) => t.id === id)!;
+    const close = spots[assets.indexOf(target.asset)] * 0.996;
+    let locked = pool.locked,
+      owed = pool.owed;
+    const next = trades.map((t) => {
+      if (t.asset !== target.asset || t.expiry !== target.expiry || t.close)
+        return t;
+      const r = { ...t, close };
+      if (won(r)) owed += t.units;
+      else locked -= t.units;
+      return r;
+    });
+    save({ ...state, trades: next, pool: { ...pool, locked, owed } });
+  }
+  async function redeem(id: number) {
+    if (live) return submit("redeem", addr(user), uint(id));
+    const n = trades.find((t) => t.id === id)!.units;
+    save({
+      ...state,
+      trades: trades.map((t) => (t.id === id ? { ...t, paid: true } : t)),
+      wallet: state.wallet + n,
+      pool: {
+        ...pool,
+        cash: pool.cash - n,
+        locked: pool.locked - n,
+        owed: pool.owed - n,
+      },
+    });
+  }
+  async function fund() {
+    const n = Number(quantity);
+    if (!Number.isFinite(n) || n <= 0 || round(n) !== n || (!vaultTab && n < 1))
+      throw Error(
+        "Check amount. Minimum deposit is 1 USDC. Use up to 7 decimals.",
+      );
+    if (live)
+      return submit(vaultTab ? "withdraw" : "deposit", addr(user), usd(n));
+    const value = vaultTab ? -n * nav : n,
+      shares = value / nav;
+    if (
+      value > state.wallet ||
+      -value > pool.cash - pool.locked ||
+      -shares > balance
+    )
+      throw Error("Insufficient balance or free liquidity");
+    save({
+      ...state,
+      balance: round(balance + shares),
+      wallet: state.wallet - value,
+      pool: {
+        ...pool,
+        cash: pool.cash + value,
+        shares: round(pool.shares + shares),
+      },
+    });
+    notify(vaultTab ? "Demo withdrawal complete" : "Demo deposit complete");
+  }
+  const cta = (label: string, fn: () => Promise<void>, blocked = false) => (
+    <button
+      className="primary"
+      disabled={busy || (!!user && blocked)}
+      onClick={() => action(user ? fn : connect)}
+    >
+      {busy
+        ? "Processing…"
+        : user
+          ? label
+          : live
+            ? "Connect wallet"
+            : "Use demo wallet"}
+      <ArrowRight size={18} />
+    </button>
+  );
+  const money = (n: number) => "$" + fmt(n, digits);
+  return (
+    <>
+      <header>
+        <div className="wrap bar">
+          <button className="brand" onClick={() => go(0)}>
+            <span className="mark">
+              <i />
+              <i />
+              <i />
+            </span>
+            Strikeline
+          </button>
+          <nav>
+            {["Trade", "Portfolio", "Vault"].map((t, i) => (
+              <button
+                key={t}
+                onClick={() => {
+                  notify("");
+                  go(i);
+                }}
+                className={page === i ? "selected" : ""}
+              >
+                {t}
+              </button>
+            ))}
+          </nav>
+          <div className="right">
+            <span className="network">
+              <i />
+              {live ? "Stellar testnet" : "Local demo"}
+            </span>
+            <button
+              className="wallet"
+              disabled={busy}
+              title={user ? "Disconnect wallet" : ""}
+              onClick={() => action(connect)}
+            >
+              <Wallet size={17} />
+              {user ? short(user) : live ? "Connect wallet" : "Use demo wallet"}
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="wrap">
+        {message && (
+          <div className="notice">
+            {message}
+            <button onClick={() => notify("")}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {!page ? (
+          <div className="layout">
+            <div className="left">
+              <section className="graph">
+                <div className="row top">
+                  <div className="picker">
+                    <button className="pair" onClick={() => open(!menu)}>
+                      <Coin i={asset} />
+                      {names[asset]} <small>{symbol}/USD</small>
+                      <ChevronDown size={18} />
+                    </button>
+                    {menu && (
+                      <div className="menu">
+                        {assets.map((a, i) => (
+                          <button
+                            key={a}
+                            onClick={() => {
+                              choose(i);
+                              move(-1);
+                              open(false);
+                            }}
+                          >
+                            <Coin i={i} />
+                            {names[i]} {i === asset && <Check size={16} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Switch items={frames} value={frame} onChange={zoom} />
+                </div>
+                <div className="spot">
+                  {data.length ? money(spot) : "—"}{" "}
+                  <span className={change >= 0 ? "green" : "red"}>
+                    {change >= 0 ? (
+                      <ArrowUpRight size={16} />
+                    ) : (
+                      <ArrowDownRight size={16} />
+                    )}
+                    {fmt(Math.abs(change))}%
+                  </span>
+                  <small>{frames[frame]}</small>
+                </div>
+                {data.length > 1 ? (
+                  <Chart
+                    data={data}
+                    digits={digits}
+                    strike={strike}
+                    upper={upper}
+                  />
+                ) : (
+                  <p>Waiting for oracle data…</p>
+                )}
+                <div className="row caption">
+                  <span>
+                    <Activity size={15} />
+                    {live ? "Reflector" : "Simulated prices"}
+                  </span>
+                  <span>5 min intervals · UTC</span>
+                </div>
+              </section>
+              <section className="ladder">
+                <div className="row">
+                  <h2>
+                    <Layers size={19} />
+                    Strike ladder
+                  </h2>
+                  <small>$1 payout per contract</small>
+                </div>
+                <div className="line heading">
+                  <span>Strike price</span>
+                  <span>Below</span>
+                  <span>Above</span>
+                </div>
+                {ladder.map((k, i) => (
+                  <div
+                    key={k}
+                    className={"line " + (k === offset ? "chosen" : "")}
+                  >
+                    <button onClick={() => move(k)}>
+                      {money(strikeAt(k))}
+                      {k === offset && <Check size={15} />}
+                    </button>
+                    {["Below", "Above"].map((s, j) => (
+                      <button
+                        key={s}
+                        className={j ? "green" : "red"}
+                        onClick={() => {
+                          move(k);
+                          direction(s);
+                          if (j) predict(1);
+                        }}
+                      >
+                        {j ? (
+                          <ArrowUpRight size={15} />
+                        ) : (
+                          <ArrowDownRight size={15} />
+                        )}
+                        {prices[i] ? fmt(prices[i][j] * 100, 1) + "¢" : "—"}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </section>
+            </div>
+            <section className="ticket">
+              <div className="modes">
+                {["Protect", "Predict"].map((v, i) => (
+                  <button
+                    className={mode === i ? "active" : ""}
+                    key={v}
+                    onClick={() => {
+                      predict(i);
+                      direction(i ? "Above" : "Below");
+                      move(i ? 1 : -1);
+                    }}
+                  >
+                    {i ? (
+                      <ChartNoAxesCombined size={18} />
+                    ) : (
+                      <Shield size={18} />
+                    )}
+                    {v}
+                  </button>
+                ))}
+              </div>
+              {mode ? (
+                <Switch
+                  items={["Above", "Below", "Range"]}
+                  value={["Above", "Below", "Range"].indexOf(side)}
+                  onChange={(i) => direction(["Above", "Below", "Range"][i])}
+                />
+              ) : (
+                <p>Get paid if {symbol} closes at or below your strike.</p>
+              )}
+              <div className="row field">
+                Expiry{" "}
+                <small>
+                  <Clock3 size={14} />
+                  {clock(end)} UTC
+                </small>
+              </div>
+              <div className="durations">
+                {labels.map((s, i) => (
+                  <button
+                    key={s}
+                    className={period === i ? "active" : ""}
+                    onClick={() => duration(i)}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              {[strike, upper].filter(Boolean).map((value, i) => (
+                <React.Fragment key={i}>
+                  <div className="field">
+                    {i
+                      ? "Upper strike"
+                      : upper
+                        ? "Lower strike"
+                        : "Strike price"}
+                  </div>
+                  <div className="stepper">
+                    <button
+                      aria-label="Decrease strike"
+                      onClick={() =>
+                        i
+                          ? widen(Math.max(1, gap - 1))
+                          : strike > step && move(offset - 1)
+                      }
+                    >
+                      <Minus size={17} />
+                    </button>
+                    {money(value)}
+                    <button
+                      aria-label="Increase strike"
+                      onClick={() => (i ? widen(gap + 1) : move(offset + 1))}
+                    >
+                      <Plus size={17} />
+                    </button>
+                  </div>
+                </React.Fragment>
+              ))}
+              <label className="field" htmlFor="amount">
+                Contracts
+              </label>
+              <div className="amount">
+                <input
+                  id="amount"
+                  type="number"
+                  min="1"
+                  value={amount}
+                  onChange={(e) => input(e.target.value)}
+                />
+                <div>
+                  {[10, 50, 100].map((n) => (
+                    <button key={n} onClick={() => input(String(n))}>
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="summary">
+                <div className="row">
+                  Price per contract
+                  <b>{cost ? fmt((cost / units) * 100, 2) + "¢" : "—"}</b>
+                </div>
+                <div className="row">
+                  Payout multiple<b>{cost ? fmt(units / cost) + "×" : "—"}</b>
+                </div>
+                <button className="row" onClick={() => toggle(!settings)}>
+                  Max slippage{" "}
+                  <b>
+                    {slip}% <Settings2 size={15} />
+                  </b>
+                </button>
+                {settings && (
+                  <label>
+                    Slippage % (0–20)
+                    <input
+                      type="number"
+                      value={slip}
+                      onChange={(e) => limit(e.target.value)}
+                    />
+                  </label>
+                )}
+              </div>
+              <div className="result">
+                <div className="row">
+                  You pay
+                  <b>{cost ? "$" + fmt(cost, cost < 0.1 ? 4 : 2) : "—"}</b>
+                </div>
+                <div className="row">
+                  Potential payout<b>{valid ? "$" + fmt(units) : "—"}</b>
+                </div>
+              </div>
+              {cta(
+                mode ? "Buy " + side : "Protect " + symbol,
+                buy,
+                !valid || !cost,
+              )}
+              <small className="fine">
+                <Info size={14} />
+                {!valid
+                  ? "Check inputs or select a later expiry"
+                  : cost
+                    ? "Maximum loss is the premium paid"
+                    : "Waiting for a tradable quote"}
+              </small>
+            </section>
+          </div>
+        ) : page === 1 ? (
+          <>
+            <h1>Portfolio</h1>
+            <section>
+              <div className="row">
+                <h2>Positions & history</h2>
+                {!live && user && (
+                  <small>Demo USDC · ${fmt(state.wallet)}</small>
+                )}
+              </div>
+              {!user ? (
+                <div className="empty">
+                  Connect to view your positions.{cta("", connect)}
+                </div>
+              ) : !trades.length ? (
+                <div className="empty">
+                  No positions yet.
+                  <button className="primary" onClick={() => go(0)}>
+                    Explore markets
+                  </button>
+                </div>
+              ) : (
+                trades.map((t) => (
+                  <div key={t.id} className="position">
+                    <Coin i={assets.indexOf(t.asset)} />
+                    <div>
+                      {t.asset} · {t.side} ${t.strike}{" "}
+                      {t.upper ? "– $" + t.upper : ""}
+                      <small>
+                        {new Date(t.expiry * 1000)
+                          .toISOString()
+                          .slice(0, 16)
+                          .replace("T", " ")}{" "}
+                        UTC {t.close ? " · Closed at $" + fmt(t.close, 5) : ""}
+                      </small>
+                    </div>
+                    <div>
+                      ${fmt(t.cost)} paid
+                      <small>${t.units} potential payout</small>
+                    </div>
+                    {t.paid ? (
+                      "Redeemed"
+                    ) : !t.close ? (
+                      live ? (
+                        time < t.expiry ? (
+                          "Open"
+                        ) : (
+                          "Settling"
+                        )
+                      ) : (
+                        <button onClick={() => settle(t.id)}>
+                          Simulate expiry
+                        </button>
+                      )
+                    ) : won(t) ? (
+                      <button
+                        disabled={busy}
+                        onClick={() => action(() => redeem(t.id))}
+                      >
+                        Redeem ${t.units}
+                      </button>
+                    ) : (
+                      "No payout"
+                    )}
+                  </div>
+                ))
+              )}
+            </section>
+          </>
+        ) : (
+          <>
+            <h1>USDC vault</h1>
+            <div className="layout">
+              <section>
+                <h2>Liquidity overview</h2>
+                <div className="spot">${fmt(pool.cash)}</div>
+                <p>
+                  Earn trading premiums and cover winning positions. Payouts can
+                  exceed premiums and reduce the value of your shares.
+                </p>
+                <div className="summary">
+                  {Object.entries({
+                    "Free liquidity": "$" + fmt(pool.cash - pool.locked),
+                    "Reserved payouts": "$" + fmt(pool.locked),
+                    "Gross premiums": "$" + fmt(pool.fees),
+                    "Share price": "$" + fmt(nav, 6),
+                    "Return per share since launch":
+                      fmt((nav - 1) * 100, 3) + "%",
+                    "Your shares": user ? fmt(balance, 7) : "—",
+                  }).map(([k, v]) => (
+                    <div className="row" key={k}>
+                      {k}
+                      <b>{v}</b>
+                    </div>
+                  ))}
+                </div>
+                <small>
+                  Returns include unsettled premiums. Open losses may reduce the
+                  final return.
+                </small>
+              </section>
+              <section className="ticket">
+                <Switch
+                  items={["Deposit", "Withdraw"]}
+                  value={vaultTab}
+                  onChange={tab}
+                />
+                <label className="field" htmlFor="qty">
+                  {vaultTab ? "Shares" : "USDC"}
+                </label>
+                <input
+                  id="qty"
+                  type="number"
+                  value={quantity}
+                  onChange={(e) => enter(e.target.value)}
+                />
+                <p>
+                  Receive approximately{" "}
+                  {fmt(vaultTab ? +quantity * nav : +quantity / nav, 5)}{" "}
+                  {vaultTab ? "USDC" : "shares"}.
+                </p>
+                {cta(vaultTab ? "Withdraw" : "Deposit", fund)}
+              </section>
+            </div>
+          </>
+        )}
+        <footer>
+          <span>
+            {live
+              ? "Stellar testnet · Test assets only"
+              : "Local simulation · No real funds"}
+          </span>
+          {!live && (
+            <button
+              onClick={() => {
+                if (confirm("Clear demo trades and balances?")) {
+                  save(initial);
+                  notify("");
+                  go(0);
+                }
+              }}
+            >
+              <RotateCcw size={13} />
+              Reset demo
+            </button>
+          )}
+        </footer>
+      </main>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
