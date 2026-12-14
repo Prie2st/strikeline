@@ -71,6 +71,7 @@ function Switch({
       {items.map((v, i) => (
         <button
           key={v}
+          aria-pressed={value === i}
           className={value === i ? "active" : ""}
           onClick={() => onChange(i)}
         >
@@ -110,9 +111,17 @@ function App() {
     [message, notify] = useState(""),
     [time, tick] = useState(now),
     [revision, reload] = useState(0);
+  useEffect(() => {
+    if (!message || live) return;
+    const timer = setTimeout(() => notify(""), 6500);
+    return () => clearTimeout(timer);
+  }, [message]);
   const [rows, setRows] = useState<Point[]>([]),
-    [cost, setCost] = useState<number>(),
+    [quoted, setQuoted] = useState<{ key: string; value: number }>(),
     [prices, setPrices] = useState<number[][]>([]);
+  const [filter, filterBy] = useState(0);
+  const [phase, setPhase] = useState("");
+  const [quoteFailed, failQuote] = useState(false);
   const [vaultTab, tab] = useState(0),
     [quantity, enter] = useState("500");
   const symbol = assets[asset],
@@ -157,8 +166,26 @@ function App() {
   const strikeAt = (n: number) => round((Math.round(spot / step) + n) * step);
   const strike = strikeAt(offset),
     upper = side === "Range" ? strikeAt(offset + gap) : 0;
-  const p = periods[period],
-    end = live ? expiry(time, p) : bucket + p;
+  const p = periods[period];
+  let end = live ? expiry(time, p) : bucket + p;
+  // A simulated market that has closed must not accept a second trade.
+  if (!live)
+    while (
+      state.trades.some(
+        (t) => t.close && t.asset === symbol && t.expiry === end,
+      )
+    )
+      end += 300;
+  const seconds = Math.max(0, end - time - 120);
+  const countdown = [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  const tomorrow = Math.floor(end / 86400) > Math.floor(time / 86400);
+  const stale = live && !!data.length && time - data.at(-1)!.t > 600;
   const units = Number(amount),
     valid =
       Number.isSafeInteger(units) &&
@@ -169,6 +196,7 @@ function App() {
       Number(slip) <= 20 &&
       !!slip &&
       end - time > 120 &&
+      !stale &&
       data.length > 1;
   const order: Order = {
     asset: symbol,
@@ -180,15 +208,18 @@ function App() {
   };
   const ladder = [2, 1, 0, -1, -2];
   const stamp = Math.floor(time / 30);
+  const quoteKey = JSON.stringify([order, spot, stamp, revision]);
+  const cost = valid && quoted?.key === quoteKey ? quoted.value : undefined;
   useEffect(() => {
     let active = true;
-    setCost(undefined);
+    setQuoted(undefined);
+    failQuote(false);
     if (valid) {
       const timer = setTimeout(
         () =>
           quote(order, spot, time)
-            .then((n) => active && setCost(n))
-            .catch(() => active && setCost(undefined)),
+            .then((n) => active && setQuoted({ key: quoteKey, value: n }))
+            .catch(() => active && failQuote(true)),
         live ? 300 : 0,
       );
       return () => {
@@ -196,11 +227,11 @@ function App() {
         clearTimeout(timer);
       };
     }
-  }, [strike, upper, side, end, symbol, units, valid, spot, stamp]);
+  }, [strike, upper, side, end, symbol, units, valid, spot, stamp, revision]);
   useEffect(() => {
     let active = true;
     setPrices([]);
-    if (data.length > 1 && end - time > 120)
+    if (!stale && data.length > 1 && seconds > 0)
       Promise.all(
         ladder.map((k) =>
           Promise.all(
@@ -219,8 +250,24 @@ function App() {
     return () => {
       active = false;
     };
-  }, [spot, symbol, end, stamp, data.length > 1]);
+  }, [spot, symbol, end, stamp, data.length > 1, stale, seconds > 0]);
   const { pool, balance, trades } = state;
+  const maxCost = cost
+    ? Math.floor(Math.round(cost * 1e7) * (1 + Number(slip) / 100)) / 1e7
+    : 0;
+  const openTrades = trades.filter((t) => !t.close);
+  const ready = trades.filter((t) => t.close && won(t) && !t.paid);
+  const paid = trades.filter((t) => t.paid);
+  const shown = [
+    trades,
+    openTrades,
+    ready,
+    trades.filter((t) => t.close && (t.paid || !won(t))),
+  ][filter];
+  const total = (items: typeof trades) =>
+    items.reduce((sum, t) => sum + t.units, 0);
+  const utilization = pool.cash ? (pool.locked * 100) / pool.cash : 0;
+  const exit = pool.shares ? (pool.cash - pool.locked) / pool.shares : 1;
   const nav = pool.shares ? (pool.cash - pool.owed) / pool.shares : 1;
   const output = vaultOutput(pool, Number(quantity), !!vaultTab);
   const minimum = output
@@ -231,6 +278,7 @@ function App() {
     update(s);
   }
   async function action(fn: () => Promise<void>) {
+    setPhase("");
     wait(true);
     notify("");
     try {
@@ -238,6 +286,7 @@ function App() {
     } catch (e) {
       notify(e instanceof Error ? e.message.slice(0, 180) : "Action cancelled");
     } finally {
+      setPhase("");
       wait(false);
     }
   }
@@ -250,10 +299,17 @@ function App() {
     login(live ? await (await import("./wallet")).connect() : "Demo wallet");
   }
   async function submit(method: string, ...args: Arg[]) {
+    setPhase("Preparing transaction…");
+    const { sign } = await import("./wallet");
     const hash = await send(
       market,
       user,
-      (await import("./wallet")).sign,
+      async (envelope) => {
+        setPhase("Approve in wallet…");
+        const signed = await sign(envelope);
+        setPhase("Confirming on Stellar…");
+        return signed;
+      },
       method,
       ...args,
     );
@@ -262,13 +318,11 @@ function App() {
   }
   async function buy() {
     if (!cost || !valid) return;
-    if (live)
-      await submit(
-        "buy",
-        addr(user),
-        encode(order),
-        usd(cost * (1 + Number(slip) / 100)),
-      );
+    if (now() >= end - 120 || Math.floor(now() / 30) !== stamp) {
+      tick(now());
+      throw Error("Quote expired. Review the refreshed order before buying.");
+    }
+    if (live) await submit("buy", addr(user), encode(order), usd(maxCost));
     else {
       if (cost > state.wallet) throw Error("Insufficient demo USDC");
       const open = trades.filter((t) => t.asset === symbol && t.expiry === end);
@@ -302,9 +356,12 @@ function App() {
       });
       notify("Demo position opened. Simulate the expiry in Portfolio.");
     }
+    filterBy(0);
     go(1);
+    window.scrollTo(0, 0);
   }
   function settle(id: number) {
+    notify("");
     const target = trades.find((t) => t.id === id)!;
     const close = spots[assets.indexOf(target.asset)] * 0.996;
     let locked = pool.locked,
@@ -322,6 +379,7 @@ function App() {
   async function redeem(id: number) {
     if (live) return submit("redeem", addr(user), uint(id));
     const n = trades.find((t) => t.id === id)!.units;
+    notify("Redeemed $" + fmt(n) + " to your demo wallet.");
     save({
       ...state,
       trades: trades.map((t) => (t.id === id ? { ...t, paid: true } : t)),
@@ -380,7 +438,7 @@ function App() {
       onClick={() => action(user ? fn : connect)}
     >
       {busy
-        ? "Processing…"
+        ? phase || "Processing…"
         : user
           ? label
           : live
@@ -409,7 +467,11 @@ function App() {
                 onClick={() => {
                   notify("");
                   go(i);
+                  open(false);
+                  filterBy(0);
+                  window.scrollTo(0, 0);
                 }}
+                aria-current={page === i ? "page" : undefined}
                 className={page === i ? "selected" : ""}
               >
                 {t}
@@ -435,9 +497,9 @@ function App() {
       </header>
       <main className="wrap">
         {message && (
-          <div className="notice">
+          <div className="notice" role="status">
             {message}
-            <button onClick={() => notify("")}>
+            <button aria-label="Dismiss" onClick={() => notify("")}>
               <X size={16} />
             </button>
           </div>
@@ -448,7 +510,11 @@ function App() {
               <section className="graph">
                 <div className="row top">
                   <div className="picker">
-                    <button className="pair" onClick={() => open(!menu)}>
+                    <button
+                      className="pair"
+                      aria-expanded={menu}
+                      onClick={() => open(!menu)}
+                    >
                       <Coin i={asset} />
                       {names[asset]} <small>{symbol}/USD</small>
                       <ChevronDown size={18} />
@@ -500,7 +566,11 @@ function App() {
                     <Activity size={15} />
                     {live ? "Reflector" : "Simulated prices"}
                   </span>
-                  <span>5 min intervals · UTC</span>
+                  <span>
+                    {live && data.length
+                      ? "As of " + clock(data.at(-1)!.t) + " UTC"
+                      : "5 min intervals · UTC"}
+                  </span>
                 </div>
               </section>
               <section className="ladder">
@@ -575,12 +645,29 @@ function App() {
                   onChange={(i) => direction(["Above", "Below", "Range"][i])}
                 />
               ) : (
-                <p>Get paid if {symbol} closes at or below your strike.</p>
+                <p>
+                  Get paid if {symbol} closes at or below {money(strike)}.
+                </p>
+              )}
+              {!!mode && (
+                <p>
+                  {symbol} must close{" "}
+                  {side === "Above"
+                    ? "above " + money(strike)
+                    : side === "Below"
+                      ? "at or below " + money(strike)
+                      : "above " +
+                        money(strike) +
+                        " and at or below " +
+                        money(upper)}
+                  .
+                </p>
               )}
               <div className="row field">
                 Expiry{" "}
                 <small>
                   <Clock3 size={14} />
+                  {tomorrow ? "Tomorrow · " : ""}
                   {clock(end)} UTC
                 </small>
               </div>
@@ -588,12 +675,17 @@ function App() {
                 {labels.map((s, i) => (
                   <button
                     key={s}
+                    aria-pressed={period === i}
                     className={period === i ? "active" : ""}
                     onClick={() => duration(i)}
                   >
                     {s}
                   </button>
                 ))}
+              </div>
+              <div className="row cutoff">
+                <span>{seconds ? "Trading closes in" : "Trading closed"}</span>
+                <b>{countdown}</b>
               </div>
               {[strike, upper].filter(Boolean).map((value, i) => (
                 <React.Fragment key={i}>
@@ -638,7 +730,11 @@ function App() {
                 />
                 <div>
                   {[10, 50, 100].map((n) => (
-                    <button key={n} onClick={() => input(String(n))}>
+                    <button
+                      key={n}
+                      aria-pressed={units === n}
+                      onClick={() => input(String(n))}
+                    >
                       {n}
                     </button>
                   ))}
@@ -652,17 +748,24 @@ function App() {
                 <div className="row">
                   Payout multiple<b>{cost ? fmt(units / cost) + "×" : "—"}</b>
                 </div>
-                <button className="row" onClick={() => toggle(!settings)}>
+                <button
+                  className="row"
+                  aria-expanded={settings}
+                  onClick={() => toggle(!settings)}
+                >
                   Max slippage{" "}
                   <b>
                     {slip}% <Settings2 size={15} />
                   </b>
                 </button>
                 {settings && (
-                  <label>
+                  <label className="slippage">
                     Slippage % (0–20)
                     <input
                       type="number"
+                      min="0"
+                      max="20"
+                      step="0.1"
                       value={slip}
                       onChange={(e) => limit(e.target.value)}
                     />
@@ -671,8 +774,20 @@ function App() {
               </div>
               <div className="result">
                 <div className="row">
-                  You pay
+                  Estimated premium
                   <b>{cost ? "$" + fmt(cost, cost < 0.1 ? 4 : 2) : "—"}</b>
+                </div>
+                <div className="row">
+                  Maximum premium
+                  <b>
+                    {valid && cost
+                      ? "$" +
+                        maxCost.toLocaleString("en-US", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 7,
+                        })
+                      : "—"}
+                  </b>
                 </div>
                 <div className="row">
                   Potential payout<b>{valid ? "$" + fmt(units) : "—"}</b>
@@ -683,19 +798,51 @@ function App() {
                 buy,
                 !valid || !cost,
               )}
-              <small className="fine">
+              <small className="fine" role="status">
                 <Info size={14} />
-                {!valid
-                  ? "Check inputs or select a later expiry"
-                  : cost
-                    ? "Maximum loss is the premium paid"
-                    : "Waiting for a tradable quote"}
+                {stale
+                  ? "Price feed is stale. Trading paused."
+                  : !seconds
+                    ? "Select a later expiry."
+                    : !Number.isSafeInteger(units) ||
+                        units < 1 ||
+                        units > 4294967295
+                      ? "Enter a positive whole number of contracts."
+                      : !slip || +slip < 0 || +slip > 20
+                        ? "Set slippage between 0% and 20%."
+                        : quoteFailed
+                          ? "Quote unavailable. Try another expiry."
+                          : cost
+                            ? "You could lose the full premium plus fees."
+                            : "Waiting for a tradable quote"}
+                {quoteFailed && (
+                  <button onClick={() => reload((v) => v + 1)}>Retry</button>
+                )}
               </small>
             </section>
           </div>
         ) : page === 1 ? (
           <>
             <h1>Portfolio</h1>
+            {user && (
+              <div className="metrics">
+                <section>
+                  <small>Open positions</small>
+                  <strong>{openTrades.length}</strong>
+                  <small>${fmt(total(openTrades))} potential payout</small>
+                </section>
+                <section>
+                  <small>Ready to redeem</small>
+                  <strong>${fmt(total(ready))}</strong>
+                  <small>{ready.length} winning positions</small>
+                </section>
+                <section>
+                  <small>Total redeemed</small>
+                  <strong>${fmt(total(paid))}</strong>
+                  <small>Before premiums and fees</small>
+                </section>
+              </div>
+            )}
             <section>
               <div className="row">
                 <h2>Positions & history</h2>
@@ -703,6 +850,15 @@ function App() {
                   <small>Demo USDC · ${fmt(state.wallet)}</small>
                 )}
               </div>
+              {user && trades.length > 0 && (
+                <div className="filters">
+                  <Switch
+                    items={["All", "Open", "Ready", "History"]}
+                    value={filter}
+                    onChange={filterBy}
+                  />
+                </div>
+              )}
               {!user ? (
                 <div className="empty">
                   Connect to view your positions.{cta("", connect)}
@@ -714,13 +870,18 @@ function App() {
                     Explore markets
                   </button>
                 </div>
+              ) : !shown.length ? (
+                <p>No positions in this view.</p>
               ) : (
-                trades.map((t) => (
+                shown.map((t) => (
                   <div key={t.id} className="position">
                     <Coin i={assets.indexOf(t.asset)} />
                     <div>
-                      {t.asset} · {t.side} ${t.strike}{" "}
-                      {t.upper ? "– $" + t.upper : ""}
+                      {t.asset} · {t.side} $
+                      {fmt(t.strike, t.asset === "XLM" ? 4 : 2)}{" "}
+                      {t.upper
+                        ? "– $" + fmt(t.upper, t.asset === "XLM" ? 4 : 2)
+                        : ""}
                       <small>
                         {new Date(t.expiry * 1000)
                           .toISOString()
@@ -731,10 +892,14 @@ function App() {
                     </div>
                     <div>
                       ${fmt(t.cost)} paid
-                      <small>${t.units} potential payout</small>
+                      <small>
+                        {t.close
+                          ? "$" + fmt(won(t) ? t.units : 0) + " payout"
+                          : "$" + fmt(t.units) + " potential payout"}
+                      </small>
                     </div>
                     {t.paid ? (
-                      "Redeemed"
+                      <span className="badge green">Redeemed</span>
                     ) : !t.close ? (
                       live ? (
                         time < t.expiry ? (
@@ -755,7 +920,7 @@ function App() {
                         Redeem ${t.units}
                       </button>
                     ) : (
-                      "No payout"
+                      <span className="badge muted">No payout</span>
                     )}
                   </div>
                 ))
@@ -769,6 +934,13 @@ function App() {
               <section>
                 <h2>Liquidity overview</h2>
                 <div className="spot">${fmt(pool.cash)}</div>
+                <div className="meter">
+                  <span style={{ width: utilization + "%" }} />
+                </div>
+                <div className="row legend">
+                  <small>{fmt(utilization, 1)}% reserved</small>
+                  <small>{fmt(100 - utilization, 1)}% free</small>
+                </div>
                 <p>
                   Earn trading premiums and cover winning positions. Payouts can
                   exceed premiums and reduce the value of your shares.
@@ -778,9 +950,9 @@ function App() {
                     "Free liquidity": "$" + fmt(pool.cash - pool.locked),
                     "Reserved payouts": "$" + fmt(pool.locked),
                     "Gross premiums": "$" + fmt(pool.fees),
-                    "Share price": "$" + fmt(nav, 6),
-                    "Return per share since launch":
-                      fmt((nav - 1) * 100, 3) + "%",
+                    "Deposit price per share": "$" + fmt(nav, 7),
+                    "Exit value per share": "$" + fmt(exit, 7),
+                    "Estimated return per share": fmt((nav - 1) * 100, 3) + "%",
                     "Your shares": user ? fmt(balance, 7) : "—",
                   }).map(([k, v]) => (
                     <div className="row" key={k}>
@@ -798,11 +970,22 @@ function App() {
                 <Switch
                   items={["Deposit", "Withdraw"]}
                   value={vaultTab}
-                  onChange={tab}
+                  onChange={(i) => {
+                    tab(i);
+                    notify("");
+                  }}
                 />
                 <label className="field" htmlFor="qty">
                   {vaultTab ? "Shares" : "USDC"}
                 </label>
+                {user && !!vaultTab && (
+                  <div className="row available">
+                    <small>{fmt(balance, 7)} shares available</small>
+                    <button onClick={() => enter(String(balance))}>
+                      Use all
+                    </button>
+                  </div>
+                )}
                 <input
                   id="qty"
                   type="number"
@@ -823,7 +1006,14 @@ function App() {
                     later.
                   </p>
                 )}
-                {cta(vaultTab ? "Withdraw" : "Deposit", fund)}
+                {user && !!vaultTab && +quantity > balance && (
+                  <p className="warning">Amount exceeds your share balance.</p>
+                )}
+                {cta(
+                  vaultTab ? "Withdraw" : "Deposit",
+                  fund,
+                  !output || (vaultTab ? +quantity > balance : +quantity < 1),
+                )}
               </section>
             </div>
           </>
