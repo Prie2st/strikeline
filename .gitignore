@@ -8,3 +8,4 @@ dist/
 test_snapshots/
 .keeper-*.json
 .keeper-*.json.tmp
+.index-*.sqlite*

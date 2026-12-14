@@ -9,10 +9,26 @@ use soroban_sdk::{
 const USD: i128 = 10_000_000;
 #[soroban_sdk::contractevent]
 pub struct Bought {
+    pub cost: i128,
+    pub units: u32,
+    pub strike: i128,
+    pub upper: i128,
+    pub side: Symbol,
     pub user: Address,
     pub id: u32,
     pub asset: Symbol,
     pub expiry: u64,
+}
+#[soroban_sdk::contractevent]
+pub struct Settled {
+    pub asset: Symbol,
+    pub expiry: u64,
+    pub price: i128,
+}
+#[soroban_sdk::contractevent]
+pub struct Redeemed {
+    pub user: Address,
+    pub id: u32,
 }
 #[soroban_sdk::contractevent]
 pub struct Created {
@@ -223,6 +239,11 @@ impl Strikeline {
         p.save(&e);
         let id = Self::count(e.clone(), user.clone());
         Bought {
+            cost,
+            units: o.units,
+            strike: o.strike,
+            upper: o.upper,
+            side: o.side.clone(),
             user: user.clone(),
             id,
             asset: o.asset.clone(),
@@ -248,10 +269,16 @@ impl Strikeline {
         let cfg = config(&e);
         let price = oracle::exact(&e, &cfg.feed, asset.clone(), expiry);
         if let Some(b) = cfg.backup {
-            let other = oracle::exact(&e, &b, asset, expiry);
+            let other = oracle::exact(&e, &b, asset.clone(), expiry);
             assert!((price - other).abs() * 100 <= price, "oracle disagreement");
         }
         write(&e, &key, &price);
+        Settled {
+            asset,
+            expiry,
+            price,
+        }
+        .publish(&e);
         price
     }
     pub fn resolve(e: Env, user: Address, id: u32) -> bool {
@@ -284,7 +311,8 @@ impl Strikeline {
         pos.paid = true;
         p.save(&e);
         write(&e, &Key::Trade(user.clone(), id), &pos);
-        transfer(&e, &e.current_contract_address(), &user, amount)
+        transfer(&e, &e.current_contract_address(), &user, amount);
+        Redeemed { user, id }.publish(&e)
     }
 }
 #[cfg(test)]

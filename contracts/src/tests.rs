@@ -268,3 +268,45 @@ fn unauthorized_mutations_fail() {
     assert!(c.try_set_floor(&symbol_short!("BTC"), &Q).is_err());
     assert_eq!(c.balance(&f.user), 1000 * USD);
 }
+
+// These are local test events only. The TypeScript tests replay their XDR.
+#[test]
+#[cfg(not(feature = "wasm-tests"))]
+fn indexer_fixtures() {
+    extern crate std;
+    use soroban_sdk::{
+        testutils::Events,
+        xdr::{Limits, WriteXdr},
+    };
+    use std::fmt::Write;
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let mut fixture = std::string::String::new();
+    let mut capture = || {
+        let events = f.e.events().all().filter_by_contract(&f.id);
+        assert_eq!(events.events().len(), 1);
+        for byte in events.events()[0].to_xdr(Limits::none()).unwrap() {
+            write!(fixture, "{byte:02x}").unwrap()
+        }
+        fixture.push('\n');
+    };
+    capture();
+    for side in [symbol_short!("Above"), symbol_short!("Below")] {
+        c.buy(&f.user, &order(side), &(10 * USD));
+        capture();
+    }
+    f.e.ledger().set_timestamp(6900);
+    c.settle(&symbol_short!("BTC"), &6900);
+    capture();
+    c.redeem(&f.user, &0);
+    capture();
+    let file =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/contract-events.hex");
+    if std::env::var_os("UPDATE_EVENT_FIXTURES").is_some() {
+        std::fs::write(&file, &fixture).unwrap();
+    }
+    assert_eq!(
+        fixture,
+        std::fs::read_to_string(file).unwrap().replace("\r\n", "\n")
+    );
+}

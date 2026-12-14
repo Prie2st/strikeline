@@ -7,12 +7,14 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.ORACLE": JSON.stringify(env.REFLECTOR_ID || ""),
     },
     server: {
+      proxy: { "/api/": "http://127.0.0.1:8787" },
       fs: {
         deny: [
           ".env",
           ".env.*",
           "**/.git/**",
           "**/.keeper-*",
+          "**/.index-*.sqlite*",
           "**/*.{crt,pem}",
         ],
       },

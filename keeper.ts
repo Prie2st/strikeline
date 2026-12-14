@@ -64,9 +64,18 @@ async function scan() {
       : { startLedger: Math.max(1, latest.sequence - 15000) }),
   });
   for (const event of batch.events) {
+    if (event.inSuccessfulContractCall === false || !event.topic.length)
+      continue;
+    const kind = scValToNative(event.topic[0]);
+    if (kind !== "created" && kind !== "bought") continue;
     const v = scValToNative(event.value);
     if (v.asset && v.expiry)
-      store.events[event.id] ??= { ...v, expiry: Number(v.expiry) };
+      store.events[event.id] ??= {
+        asset: v.asset,
+        user: v.user,
+        id: v.id,
+        expiry: Number(v.expiry),
+      };
   }
   store.cursor = batch.cursor;
   save();
