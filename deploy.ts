@@ -59,6 +59,7 @@ if (!token) {
 const cfg = JSON.stringify({
   admin,
   backup: null,
+  redstone: process.env.REDSTONE_ID,
   feed: process.env.REFLECTOR_ID,
   token,
 });

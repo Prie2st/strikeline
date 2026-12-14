@@ -57,9 +57,24 @@ Resolution releases losing reserves and records winner debts. Redemption sends f
 
 The keeper targets UTC quarter-hour, hourly, four-hour and daily boundaries. The actual time remaining depends on the current clock. Trading closes 120 seconds before expiry. Anyone can create an aligned market up to a day ahead, settle once the exact tick exists, resolve a position or redeem to its owner.
 
-On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-second resolution and exact historical reads for all three assets. A request for 12 intervals returned 13 samples. The live chart uses up to one hour because larger requests including 48 and 288 returned no series. Deployment checks the USD base, decimals and resolution of each configured feed and rejects identical primary and backup addresses. Quotes reject stale data over 600 seconds old, future or misaligned ticks, duplicate timestamps, gaps and out-of-bounds prices. A missing or mismatched expiry tick aborts settlement. The optional backup must have the same interface and scale. A difference greater than 1% aborts and allows retry.
+On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-second resolution and exact historical reads for all three assets. A request for 12 intervals returned 13 samples. The live chart uses up to one hour because larger requests including 48 and 288 returned no series. Deployment checks Reflector’s USD base, decimals and resolution and rejects identical primary and secondary addresses. Quotes reject stale data over 600 seconds old, future or misaligned ticks, duplicate timestamps, gaps and out-of-bounds prices. A missing or mismatched expiry tick aborts settlement. RedStone provides an independent price check. Only the exact Reflector price determines the winner.
 
 Run one keeper continuously. It journals creation and purchase events plus a cursor in a local JSON file, retries on subsequent passes and logs successful transaction hashes. Its first scan covers up to 15,000 ledgers. Preserve the journal. Reflector retains about 24 hours. An outage past that period can leave collateral locked indefinitely. There is no fallback to the latest price or admin override.
+
+### Secondary oracle verification
+
+Run `npm run compare:oracles` with the provider addresses and Chainlink data IDs from `.env.example` copied to `.env`. This read-only comparison needs no funded account. It samples the most recent Reflector tick and ticks 5, 15, 30, 45 and 60 minutes earlier for each asset. A qualifying observation is at most 30 minutes old at the tick and differs by at most 1% of the Reflector price. These are prototype risk limits. The short testnet sample cannot establish long-term availability.
+
+| December 14, 2026 sample ending 17:00 UTC | BTC/USD | ETH/USD | XLM/USD |
+| --- | ---: | ---: | ---: |
+| RedStone | 6/6 | 6/6 | 6/6 |
+| Chainlink | 3/6 | 6/6 | 5/6 |
+
+**RedStone** had fresher coverage in this sample. The testnet adapter returned ten reports per asset even when asked for 100. The contract reads the ten most recent reports for the string IDs BTC, ETH and XLM. It requires a signer threshold of at least three, verified on testnet. The latest eligible package and its ledger write must both be at or before expiry. The timestamps are milliseconds. The adapter exposes no decimals getter. The deployment check validates the inferred eight-decimal USD scale against Reflector by multiplying raw prices by 1,000,000. At 17:00 UTC the eligible reports were 870, 120 and 930 seconds old respectively.
+
+**Chainlink** supports deeper historical queries. The comparison resolves the proxy’s cache via `get_cache`, checks USD descriptions, 18 decimals and freeze flags, reads the latest and prior proxy rounds, and queries the cache’s `find_round` with `AtOrBefore`. The 32-byte feed IDs in the example came from cache `FeedUpdated` events and were confirmed via the proxy. Three BTC and one XLM observations were older than the allowed window. Chainlink is used for comparison only.
+
+**Settlement availability.** Stale, missing, malformed or divergent RedStone data blocks settlement. The keeper retries, but later prices cannot replace a missing pre-expiry report. In an earlier sample ending 16:55 UTC, one XLM observation was already too old. If the only valid report rolls out of history or a disagreement persists, collateral can remain locked indefinitely even within Reflector’s retention window. Keep the keeper online. There is no automatic bypass, refund or administrator override. Address this risk before considering real funds.
 
 ### Indexer and leaderboard
 
@@ -96,11 +111,14 @@ Use only testnet accounts. Recheck the [Stellar oracle directory](https://develo
 | Variable | Meaning |
 | --- | --- |
 | REFLECTOR_ID | External USD feed. The example is the pre-reset address. |
+| REDSTONE_ID | Required by the deployment helper. Verify the testnet multi-feed adapter after reset. |
+| CHAINLINK_ID | Testnet proxy for the comparison script only. |
+| CHAINLINK_BTC, CHAINLINK_ETH, CHAINLINK_XLM | Hex-encoded 32-byte data IDs for comparison. Reconfirm after reset. |
 | TOKEN_ID | Leave blank for a new demo token or set a seven-decimal asset contract ID. |
 | MARKET_ID | Leave blank until deployment. A populated value enables testnet mode. |
 | KEEPER_SECRET | Funded testnet keeper signing key for the Node process only. |
 
-1. Run `npm run verify` for read-only feed checks. Confirm the returned ticks are recent.
+1. After the reset, recheck all provider addresses and feed IDs. Run `npm run compare:oracles` to reassess coverage and `npm run verify` to check Reflector and RedStone. Deployment repeats the latter and stops before submitting if a feed fails.
 2. With a funded testnet Stellar CLI identity and a funded Varial wallet, run `npm run deploy:testnet -- ALIAS PUBLIC_G_ADDRESS` using the alias and wallet address. This submits testnet transactions. The helper builds Wasm, deploys the demo asset if needed, mints 10,000 dUSDC to that wallet for a new token, deploys the market and saves IDs to .env. It refuses to replace a configured market. A preconfigured token requires its own funding. Circle testnet USDC requires a trustline and [faucet](https://faucet.circle.com).
 3. Start `npm run keeper` and `npm run indexer` in separate terminals. Restart `npm run demo`, select Stellar testnet in Varial and connect. Deposit 5,000 dUSDC in Vault before buying.
 4. Choose a tradable expiry. Buy Above and Below at the same strike to exercise both paths, then a Range. Wait for the keeper, redeem the winner and check the resulting vault cash. Save the confirmed hashes from the app and keeper. Check each in [Stellar Lab](https://lab.stellar.org) on testnet.
@@ -114,7 +132,7 @@ No Strikeline contracts have been deployed yet. There are no deposit, purchase, 
 - Local mode runs entirely in browser storage. It uses synthetic price paths, floor volatility, simulated balances, simplified timing and a deterministic 0.4% decline on simulated expiry. It never signs a transaction.
 - Contract tests use a mock feed and simulated authorizations. The deployment helper, live keeper, transaction resource budgets, Varial signing and complete testnet lifecycle are unverified.
 - The demo token and LP shares implement direct transfers and balance reads without the full SEP-41 allowance interface. The demo asset has no real value.
-- No verified second feed is configured. The deviation check is tested with compatible mocks. RedStone and Chainlink adapters are unfinished.
+- Live oracle checks use read-only RPC simulations. The integrated RedStone guard has passed local host and Wasm tests with mock adapters. A post-reset on-chain settlement is still pending.
 - Indexer tests replay local Soroban events from `tests/contract-events.hex`. The testnet index has yet to process a deployed Strikeline lifecycle. There is no hosted index service, passkey sponsorship, limit order service or weekly expiry.
 
 ## Regulation
