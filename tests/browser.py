@@ -1,0 +1,39 @@
+"""Run against npm run demo with MARKET_ID empty."""
+import shutil
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+    page = browser.new_page(viewport={"width": 1440, "height": 960})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto("http://localhost:5173/")
+
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).last.click()
+
+    click("Use demo wallet")
+    click("Protect BTC")
+    click("Simulate expiry")
+    click("Redeem $100")
+    page.get_by_text("Redeemed").wait_for()
+    click("Vault")
+    click("Deposit")
+    click("Withdraw")
+    page.locator("#qty").fill("1")
+    click("Withdraw")
+    page.get_by_text("Demo withdrawal complete").wait_for()
+    click("Trade")
+    page.set_viewport_size({"width": 375, "height": 810})
+    click("Predict")
+    click("Range")
+    click("Buy Range")
+    page.get_by_text("BTC · Range", exact=False).wait_for()
+    click("Trade")
+    page.locator(".pair").click()
+    click("Stellar")
+    page.get_by_text("$0.1235", exact=False).first.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth") == 375
+    assert not errors, errors
+    browser.close()
+    print("Desktop and mobile demo flows passed")

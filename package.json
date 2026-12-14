@@ -6,7 +6,8 @@
     "demo": "vite",
     "build": "tsc --noEmit && vite build",
     "keeper": "tsx --env-file=.env keeper.ts",
-    "verify": "tsx --env-file=.env verify.ts"
+    "verify": "tsx --env-file=.env verify.ts",
+    "deploy:testnet": "tsx --env-file=.env deploy.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",

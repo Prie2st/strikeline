@@ -7,3 +7,4 @@ dist/
 *.log
 test_snapshots/
 .keeper-*.json
+.keeper-*.json.tmp

@@ -1,0 +1,109 @@
+# Strikeline
+
+Simple price protection and predictions on Stellar. A holder buys a fixed payout on BTC, ETH or XLM. A shared vault of test USDC takes the other side. Each winning contract pays $1 in test tokens. The smallest position is one contract.
+
+**Status · December 14, 2026** — A local demo, two buildable Soroban contracts and read-only testnet oracle checks are ready. Deployment and wallet transactions are pending the December testnet reset. This is an unaudited hackathon prototype.
+
+## How to run
+
+Install Node 22.12+ with npm (tested on Node 24.22.3). From the project directory run `npm ci` once. Leave `MARKET_ID` empty. No wallet or credentials are needed for the local demo.
+
+```sh
+npm run demo
+```
+
+Open the URL printed by Vite, normally http://localhost:5173. Select **Use demo wallet** and **Protect BTC** with the defaults. In Portfolio, select **Simulate expiry**, then **Redeem $100**. Vault shows how this affects LP returns. Reset demo clears this browser's simulated trades and balances.
+
+### Who benefits
+
+- Ada holds 10,000 XLM and wants cash if XLM falls before a payment is due. Select Stellar, Protect, a strike and an expiry. A 100-contract position pays 100 test USDC if the condition holds. The premium varies. This fixed payment may cover only part of her loss.
+- A savings DAO can deposit 5,000 test USDC and receive vault shares. Compare free liquidity and share value before and after a winning claim. Gross premiums can be smaller than payouts.
+- Predict offers directional and range views. The chart window and contract expiry are independent controls. A buyer can lose the full premium plus network fees.
+
+Stellar combines small denominations, low network fees and permissionless settlement. The design targets settlement within minutes of the oracle tick. Network costs and latency have yet to be measured for this deployment.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Buyer -->|premium| Market[Strikeline on Soroban]
+  LP -->|test USDC| Vault[Vault module]
+  Vault -->|shares| LP
+  Market <-->|reserve and pay| Vault
+  Feed[Reflector] -->|history and exact tick| Market
+  Keeper -->|create, settle, resolve| Market
+  Market -->|winning redemption| Buyer
+```
+
+The shared-pool concept draws inspiration from DeepBook Predict on Sui. Strikeline has an independent Rust implementation and UI. In a parimutuel event pool, participant stakes determine the payoff. Here the buyer gets an on-chain premium quote and fixed payout before entering. The vault absorbs the resulting profit or loss.
+
+### Pricing
+
+The pricing crate uses signed integers with 15 fractional digits, a range-reduced logarithm series, Newton square root, a reduced Taylor exponential and Abramowitz & Stegun 7.1.26. No floating point runs on-chain.
+
+For spot S, strike K, annual volatility σ and remaining years T, the Above probability is Φ((ln(S/K) − σ²T/2)/(σ√T)). Below is its complement and Range subtracts the upper call from the lower. Above pays for S > K, Below for S ≤ K and Range for lower < S ≤ upper. Add 2.5 percentage points, clamp to 1–99 cents per dollar and round aggregate cost up to seven decimals. A purchase recomputes the quote and fails above the signed maximum cost.
+
+Volatility uses the annualized root mean square of consecutive five-minute log returns, capped at 2,000%, with admin-set floors of 60% BTC, 80% ETH and 100% XLM. The model assumes zero rates and lognormal returns. A short sample can miss jumps, volatility skew, large moves since the last tick and correlated losses. The price cap can undercharge nearly certain outcomes.
+
+### Vault and risk
+
+The contract mints transferable seven-decimal sUSDC shares at (cash − resolved unpaid wins) / shares, starting at one. Each purchase locks its entire possible payout. An asset and expiry may accept up to 20% of current equity, and each exact strike up to 5%, counting both boundaries of a Range. These are admission checks. They do not rebalance after withdrawal or aggregate nearby strikes.
+
+Withdrawals cannot exceed cash minus locked payouts. While unresolved exposure remains the vault retains at least one base unit of free liquidity. Resolution releases losing reserves and records winner debts. Redemption sends funds only to the original owner, once. Pending losses can make the displayed return optimistic, and early withdrawals can leave remaining LPs with more risk. Share returns are cumulative, not annualized. Long-lived records use persistent storage with TTL extension.
+
+### Oracles and keeper
+
+The keeper targets UTC quarter-hour, hourly, four-hour and daily boundaries. The actual time remaining depends on the current clock. Trading closes 120 seconds before expiry. Anyone can create an aligned market up to a day ahead, settle once the exact tick exists, resolve a position or redeem to its owner.
+
+On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-second resolution and exact historical reads for all three assets. A request for 12 intervals returned 13 samples. The live chart uses up to one hour because larger requests including 48 and 288 returned no series. Quotes reject stale data over 600 seconds old, nonpositive prices and gaps. A missing or mismatched expiry tick aborts settlement. The optional backup must have the same interface and scale. A difference greater than 1% aborts and allows retry.
+
+Run one keeper continuously. It journals creation and purchase events plus a cursor in a local JSON file, retries on subsequent passes and logs successful transaction hashes. Its first scan covers up to 15,000 ledgers. Preserve the journal. Reflector retains about 24 hours. An outage past that period can leave collateral locked indefinitely. There is no fallback to the latest price or admin override.
+
+## Verification
+
+Use Rust 1.100.1, the wasm32v1-none target, Stellar CLI 30.0.1, Soroban SDK 30.0.0 and Stellar JS SDK 17.4.0. Use Git Bash on Windows.
+
+```sh
+rustup target add wasm32v1-none
+cargo test --locked
+stellar contract build
+npm run build
+```
+
+The committed reference CSV covers 1,601 normal CDF values and 792 combinations of spot, strike, volatility and time. Tests require absolute error at most 0.0000001. Regenerate with Python and mpmath using `python pricing/tests/generate.py`. With the local demo running, install Python Playwright and Chromium and run `python tests/browser.py` for the desktop and mobile smoke test.
+
+## Testnet deployment after the reset
+
+Use only testnet accounts. Recheck the [Stellar oracle directory](https://developers.stellar.org/docs/data/oracles/oracle-providers) first. Copy `.env.example` to `.env`. Keep it private. The Vite client receives only the market and feed IDs.
+
+| Variable | Meaning |
+| --- | --- |
+| REFLECTOR_ID | External USD feed. The example is the pre-reset address. |
+| TOKEN_ID | Leave blank for a new demo token or set a seven-decimal asset contract ID. |
+| MARKET_ID | Leave blank until deployment. A populated value enables testnet mode. |
+| KEEPER_SECRET | Funded testnet keeper signing key for the Node process only. |
+
+1. Run `npm run verify` for read-only feed checks. Confirm the returned ticks are recent.
+2. With a funded testnet Stellar CLI identity and a funded Varial wallet, run `npm run deploy:testnet -- ALIAS PUBLIC_G_ADDRESS` using the alias and wallet address. This submits testnet transactions. The helper builds Wasm, deploys the demo asset if needed, mints 10,000 dUSDC to that wallet for a new token, deploys the market and saves IDs to .env. It refuses to replace a configured market. A preconfigured token requires its own funding. Circle testnet USDC requires a trustline and [faucet](https://faucet.circle.com).
+3. Start `npm run keeper` in a separate terminal. Restart `npm run demo`, select Stellar testnet in Varial and connect. Deposit 5,000 dUSDC in Vault before buying.
+4. Choose a tradable expiry. Buy Above and Below at the same strike to exercise both paths, then a Range. Wait for the keeper, redeem the winner and check the resulting vault cash. Save the confirmed hashes from the app and keeper. Check each in [Stellar Lab](https://lab.stellar.org) on testnet.
+
+### Deployment evidence
+
+No Strikeline contracts have been deployed yet. There are no deposit, purchase, settlement or redemption hashes to report. The external Reflector address in the environment example is only a dependency. Add the market and token IDs and verified transaction hashes here after the reset.
+
+## What is mocked or unfinished
+
+- Local mode runs entirely in browser storage. It uses synthetic price paths, floor volatility, simulated balances, simplified timing and a deterministic 0.4% decline on simulated expiry. It never signs a transaction.
+- Contract tests use a mock feed and simulated authorizations. The deployment helper, live keeper, transaction resource budgets, Varial signing and complete testnet lifecycle are unverified.
+- The demo token and LP shares implement direct transfers and balance reads without the full SEP-41 allowance interface. The demo asset has no real value.
+- No verified second feed is configured. The deviation check is tested with compatible mocks. RedStone and Chainlink adapters are unfinished.
+- The keeper journal is internal. Portfolio reads positions directly. There is no public indexer, leaderboard, passkey sponsorship, limit order service or weekly expiry.
+
+## Regulation
+
+Testnet only. A real launch would require jurisdiction-specific legal advice, licensing, user eligibility checks, geographic restrictions, risk disclosures and independent security review. Licensed front ends could use the protocol where permitted.
+
+## Credits and license
+
+Built with AI assistance from OpenAI Codex for design, implementation, testing and documentation. Original project code is available under the [MIT license](LICENSE). Dependencies retain their respective licenses.
