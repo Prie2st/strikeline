@@ -523,3 +523,20 @@ fn deadline_is_exclusive_and_refunds_do_not_touch_settled_claims() {
     assert_eq!(c.pool().locked, 0);
     assert!(c.try_refund(&f.user, &0).is_err());
 }
+
+#[test]
+fn deposits_exclude_outstanding_refunds_from_equity() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let a = order(symbol_short!("Above"));
+    let cost = c.quote(&a);
+    c.buy(&f.user, &a, &cost);
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW);
+    c.void_market(&a.asset, &6900);
+    let lp = Address::generate(&f.e);
+    token::Client::new(&f.e, &f.token).transfer(&f.user, &lp, &(10 * USD));
+    assert_eq!(c.deposit(&lp, &(10 * USD), &(10 * USD)), 10 * USD);
+    assert_eq!(c.refund(&f.user, &0), cost);
+    assert_eq!(c.withdraw(&lp, &(10 * USD), &(10 * USD)), 10 * USD);
+    assert_eq!(c.pool().cash, 1000 * USD);
+}

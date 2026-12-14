@@ -47,7 +47,7 @@ Volatility uses the annualized root mean square of consecutive five-minute log r
 
 ### Vault and risk
 
-The contract mints transferable seven-decimal sUSDC shares at (cash − resolved unpaid wins) / shares, starting at one. Each purchase locks its entire possible payout. An asset and expiry may accept up to 20% of current equity, and each exact strike up to 5%, counting both boundaries of a Range. These are admission checks. They do not rebalance after withdrawal or aggregate nearby strikes.
+The contract mints transferable seven-decimal sUSDC shares at (cash − resolved unpaid wins − outstanding void refunds) / shares, starting at one. Each purchase locks its entire possible payout. An asset and expiry may accept up to 20% of current equity, and each exact strike up to 5%, counting both boundaries of a Range. These are admission checks. They do not rebalance after withdrawal or aggregate nearby strikes.
 
 Withdrawals pay a proportional share of free cash, rounded down. With 1,000 USDC in the pool and 100 locked, burning 10% of the shares returns 90 USDC. Those shares give up their claim to any reserves released later. The final LP can exit once all remaining reserves back fixed winner payouts or refunds. Depositors buy at the higher book value, which includes open premiums. The difference can be substantial when utilization is high. Both operations require a positive signed minimum output. The UI uses 0.5% tolerance.
 
