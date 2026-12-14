@@ -1,0 +1,14 @@
+[workspace]
+members = ["pricing","contracts"]
+resolver = "2"
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+strip = "symbols"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+debug = 0
