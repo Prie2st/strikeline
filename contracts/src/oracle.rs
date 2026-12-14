@@ -19,8 +19,8 @@ pub trait Oracle {
 }
 pub fn recent(e: &Env, id: &Address, a: Symbol, floor: i128) -> (i128, i128) {
     let history = Feed::new(e, id).prices(&Asset::Other(a), &12).unwrap();
-    assert_eq!(history.len(), 12);
-    let mut prices = [0; 12];
+    assert!((12..=13).contains(&history.len()));
+    let mut prices = [0; 13];
     let latest = history
         .first()
         .unwrap()
@@ -30,10 +30,13 @@ pub fn recent(e: &Env, id: &Address, a: Symbol, floor: i128) -> (i128, i128) {
     assert!(latest <= now && now - latest <= 600, "stale feed");
     for point in history.iter() {
         let age = latest - point.timestamp;
-        assert!(age % 300 == 0 && age < 3600 && point.price > 0);
+        assert!(age % 300 == 0 && age < 300 * history.len() as u64 && point.price > 0);
         prices[(age / 300) as usize] = point.price;
     }
-    (prices[0], volatility(&prices, floor))
+    (
+        prices[0],
+        volatility(&prices[..history.len() as usize], floor),
+    )
 }
 pub fn exact(e: &Env, id: &Address, a: Symbol, t: u64) -> i128 {
     let p = Feed::new(e, id).price(&Asset::Other(a), &t).unwrap();

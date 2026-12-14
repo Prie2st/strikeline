@@ -10,7 +10,7 @@ struct Mock;
 impl Mock {
     pub fn prices(e: Env, _asset: Asset, records: u32) -> Option<Vec<PriceData>> {
         let mut out = Vec::new(&e);
-        for i in 0..records {
+        for i in 0..=records {
             out.push_back(PriceData {
                 price: 100 * Q,
                 timestamp: 6000 - i as u64 * 300,
