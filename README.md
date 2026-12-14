@@ -67,10 +67,11 @@ Use Rust 1.100.1, the wasm32v1-none target, Stellar CLI 30.0.1, Soroban SDK 30.0
 rustup target add wasm32v1-none
 cargo test --locked
 stellar contract build
+cargo test --locked -p strikeline --features wasm-tests
 npm run build
 ```
 
-The committed reference CSV covers 1,601 normal CDF values and 792 combinations of spot, strike, volatility and time. Tests require absolute error at most 0.0000001. Regenerate with Python and mpmath using `python pricing/tests/generate.py`. With the local demo running, install Python Playwright and Chromium and run `python tests/browser.py` for the desktop and mobile smoke test.
+The wasm-tests feature runs the contract scenarios against both compiled Wasm artifacts with a mock feed. Build both artifacts before enabling it. The committed reference CSV covers 1,601 normal CDF values and 792 combinations of spot, strike, volatility and time. Tests require absolute error at most 0.0000001. Regenerate with Python and mpmath using `python pricing/tests/generate.py`. With the local demo running, install Python Playwright and Chromium and run `python tests/browser.py` for the desktop and mobile smoke test.
 
 ## Testnet deployment after the reset
 

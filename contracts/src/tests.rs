@@ -42,12 +42,22 @@ fn setup() -> Fixture {
     e.mock_all_auths();
     e.ledger().set_timestamp(6000);
     let user = Address::generate(&e);
+    #[cfg(feature = "wasm-tests")]
+    let token = e.register(
+        &include_bytes!("../../target/wasm32v1-none/release/demo_usdc.wasm")[..],
+        (user.clone(),),
+    );
+    #[cfg(not(feature = "wasm-tests"))]
     let token = e.register_stellar_asset_contract_v2(user.clone()).address();
     token::StellarAssetClient::new(&e, &token).mint(&user, &(10000 * USD));
     let feed = e.register(Mock, ());
     let backup = Some(e.register(Mock, ()));
+    #[cfg(feature = "wasm-tests")]
+    let contract = &include_bytes!("../../target/wasm32v1-none/release/strikeline.wasm")[..];
+    #[cfg(not(feature = "wasm-tests"))]
+    let contract = Strikeline;
     let id = e.register(
-        Strikeline,
+        contract,
         (Config {
             admin: user.clone(),
             token: token.clone(),
