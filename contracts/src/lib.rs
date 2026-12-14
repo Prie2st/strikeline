@@ -1,5 +1,6 @@
 #![no_std]
 pub mod oracle;
+pub mod redstone;
 mod vault;
 use pricing::{above, premium, Q};
 use soroban_sdk::{
@@ -53,6 +54,7 @@ pub struct Config {
     pub token: Address,
     pub feed: Address,
     pub backup: Option<Address>,
+    pub redstone: Option<Address>,
 }
 #[contracttype]
 #[derive(Clone)]
@@ -138,6 +140,10 @@ impl Strikeline {
         if let Some(backup) = &cfg.backup {
             assert!(backup != &cfg.feed);
             oracle::validate(&e, backup);
+        }
+        if let Some(red) = &cfg.redstone {
+            assert!(cfg.backup.is_none() && red != &cfg.feed);
+            redstone::validate(&e, red);
         }
         write(&e, &Key::Config, &cfg);
         write(
@@ -268,8 +274,13 @@ impl Strikeline {
         assert!(e.ledger().timestamp() >= expiry && read::<i128>(&e, &key) == Some(0));
         let cfg = config(&e);
         let price = oracle::exact(&e, &cfg.feed, asset.clone(), expiry);
-        if let Some(b) = cfg.backup {
-            let other = oracle::exact(&e, &b, asset.clone(), expiry);
+        let secondary = if let Some(red) = cfg.redstone {
+            Some(redstone::reference(&e, &red, &asset, expiry))
+        } else {
+            cfg.backup
+                .map(|b| oracle::exact(&e, &b, asset.clone(), expiry))
+        };
+        if let Some(other) = secondary {
             assert!((price - other).abs() * 100 <= price, "oracle disagreement");
         }
         write(&e, &key, &price);

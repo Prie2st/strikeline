@@ -55,8 +55,12 @@ struct Fixture {
     user: Address,
     feed: Address,
     token: Address,
+    red: Option<Address>,
 }
 fn setup() -> Fixture {
+    configured(false)
+}
+fn configured(use_red: bool) -> Fixture {
     let e = Env::default();
     e.mock_all_auths();
     e.ledger().set_timestamp(6000);
@@ -70,7 +74,16 @@ fn setup() -> Fixture {
     let token = e.register_stellar_asset_contract_v2(user.clone()).address();
     token::StellarAssetClient::new(&e, &token).mint(&user, &(10000 * USD));
     let feed = e.register(Mock, ());
-    let backup = Some(e.register(Mock, ()));
+    let backup = if use_red {
+        None
+    } else {
+        Some(e.register(Mock, ()))
+    };
+    let redstone = if use_red {
+        Some(e.register(RedMock, ()))
+    } else {
+        None
+    };
     #[cfg(feature = "wasm-tests")]
     let contract = &include_bytes!("../../target/wasm32v1-none/release/strikeline.wasm")[..];
     #[cfg(not(feature = "wasm-tests"))]
@@ -82,6 +95,7 @@ fn setup() -> Fixture {
             token: token.clone(),
             feed: feed.clone(),
             backup,
+            redstone: redstone.clone(),
         },),
     );
     let c = StrikelineClient::new(&e, &id);
@@ -93,6 +107,7 @@ fn setup() -> Fixture {
         user,
         feed,
         token,
+        red: redstone,
     }
 }
 fn order(side: Symbol) -> Order {
@@ -309,4 +324,102 @@ fn indexer_fixtures() {
         fixture,
         std::fs::read_to_string(file).unwrap().replace("\r\n", "\n")
     );
+}
+
+use redstone::RedPoint;
+use soroban_sdk::{String, U256};
+#[contract]
+struct RedMock;
+#[contractimpl]
+impl RedMock {
+    pub fn unique_signer_threshold(e: Env) -> u64 {
+        e.storage().instance().get(&5u32).unwrap_or(3)
+    }
+    pub fn read_price_history(e: Env, feed_id: String, limit: u32) -> Vec<RedPoint> {
+        assert_eq!(limit, 10);
+        e.storage().instance().get(&feed_id).unwrap_or(Vec::new(&e))
+    }
+}
+fn report(e: &Env, t: u64, write: u64, raw: u128) -> RedPoint {
+    RedPoint {
+        package_timestamp: t,
+        write_timestamp: write,
+        price: U256::from_u128(e, raw),
+    }
+}
+fn reports(f: &Fixture, asset: &str, rows: &[RedPoint]) {
+    f.e.as_contract(f.red.as_ref().unwrap(), || {
+        f.e.storage()
+            .instance()
+            .set(&String::from_str(&f.e, asset), &Vec::from_slice(&f.e, rows))
+    })
+}
+#[test]
+fn redstone_guards_expiry_and_retries_without_changing_payout() {
+    let f = configured(true);
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let o = order(symbol_short!("Above"));
+    c.buy(&f.user, &o, &(10 * USD));
+    f.e.ledger().set_timestamp(7200);
+    let t = 6900000;
+    let raw = (101 * Q / 1_000_000) as u128;
+    let good = report(&f.e, t - 5000, t, raw);
+    let late = report(&f.e, t - 1000, t + 1000, raw * 2);
+    let high = report(&f.e, t, t, raw + raw / 100 + 1);
+    for rows in [
+        soroban_sdk::vec![&f.e],
+        soroban_sdk::vec![&f.e, late.clone()],
+        soroban_sdk::vec![&f.e, report(&f.e, t - 1800001, t, raw)],
+        soroban_sdk::vec![&f.e, report(&f.e, t, t - 1, raw)],
+        soroban_sdk::vec![&f.e, report(&f.e, t, t, 0)],
+        soroban_sdk::vec![&f.e, report(&f.e, t, t, u128::MAX)],
+        soroban_sdk::vec![&f.e, high.clone(), good.clone()],
+        soroban_sdk::vec![&f.e, good.clone(), report(&f.e, t - 5000, t, raw + 1)],
+    ] {
+        f.e.as_contract(f.red.as_ref().unwrap(), || {
+            f.e.storage()
+                .instance()
+                .set(&String::from_str(&f.e, "BTC"), &rows)
+        });
+        assert!(c.try_settle(&o.asset, &6900).is_err());
+        assert_eq!(c.price(&o.asset, &6900), Some(0));
+        assert_eq!(c.pool().locked, 10 * USD);
+    }
+    reports(
+        &f,
+        "BTC",
+        &[late, good, report(&f.e, t - 10000, t - 9000, raw * 2)],
+    );
+    f.e.as_contract(f.red.as_ref().unwrap(), || {
+        f.e.storage().instance().set(&5u32, &2u64)
+    });
+    assert!(c.try_settle(&o.asset, &6900).is_err());
+    f.e.as_contract(f.red.as_ref().unwrap(), || {
+        f.e.storage().instance().set(&5u32, &3u64)
+    });
+    assert_eq!(c.settle(&o.asset, &6900), 101 * Q);
+    c.redeem(&f.user, &0);
+    assert_eq!(c.pool().locked, 0)
+}
+#[test]
+fn redstone_asset_routing_and_inclusive_boundaries() {
+    let f = configured(true);
+    let c = StrikelineClient::new(&f.e, &f.id);
+    for asset in ["XLM", "ETH"] {
+        c.create(&Symbol::new(&f.e, asset), &6900)
+    }
+    f.e.ledger().set_timestamp(6900);
+    for (asset, price) in [
+        ("XLM", 12_000_000_000_000i128),
+        ("ETH", 1450 * 100_000_000_000_000i128),
+    ] {
+        f.e.as_contract(&f.feed, || f.e.storage().instance().set(&1u32, &price));
+        let raw = (price / 1_000_000) as u128;
+        reports(
+            &f,
+            asset,
+            &[report(&f.e, 5100000, 5105000, raw - raw / 100)],
+        );
+        assert_eq!(c.settle(&Symbol::new(&f.e, asset), &6900), price)
+    }
 }
