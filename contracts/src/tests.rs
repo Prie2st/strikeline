@@ -151,3 +151,34 @@ fn retry_settlement() {
     assert_eq!(c.settle(&asset, &6900), 101 * Q);
     assert!(c.try_settle(&asset, &6900).is_err());
 }
+#[test]
+fn shares_follow_ownership_and_nav() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let other = Address::generate(&f.e);
+    c.transfer(&f.user, &other, &(100 * USD));
+    assert_eq!(c.balance(&other), 100 * USD);
+    assert_eq!(c.balance(&f.user), 900 * USD);
+    assert!(c.try_transfer(&other, &f.user, &(101 * USD)).is_err());
+    assert_eq!(c.pool().shares, 1000 * USD);
+    let a = order(symbol_short!("Below"));
+    let premium = c.quote(&a);
+    c.buy(&f.user, &a, &premium);
+    f.e.ledger().set_timestamp(6900);
+    c.settle(&a.asset, &6900);
+    c.resolve(&f.user, &0);
+    let received = c.withdraw(&other, &(100 * USD));
+    assert_eq!(received, 100 * USD + premium / 10);
+    assert!(c.deposit(&other, &received) < received);
+}
+#[test]
+fn equality_goes_to_below() {
+    let above = order(symbol_short!("Above"));
+    let below = order(symbol_short!("Below"));
+    let range = Order {
+        upper: 102 * Q,
+        ..order(symbol_short!("Range"))
+    };
+    assert!(!above.wins(100 * Q) && below.wins(100 * Q));
+    assert!(!range.wins(100 * Q) && range.wins(102 * Q) && !range.wins(103 * Q));
+}
