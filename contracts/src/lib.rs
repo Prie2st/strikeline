@@ -1,1 +1,282 @@
 #![no_std]
+pub mod oracle;
+mod vault;
+use pricing::{above, premium, Q};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, token, Address, Env, IntoVal, Symbol,
+    TryFromVal, Val,
+};
+const USD: i128 = 10_000_000;
+#[soroban_sdk::contractevent]
+pub struct Bought {
+    pub user: Address,
+    pub id: u32,
+    pub asset: Symbol,
+    pub expiry: u64,
+}
+#[soroban_sdk::contractevent]
+pub struct Created {
+    pub asset: Symbol,
+    pub expiry: u64,
+}
+#[contract]
+pub struct Strikeline;
+#[contracttype]
+#[derive(Clone)]
+pub struct Pool {
+    pub cash: i128,
+    pub shares: i128,
+    pub locked: i128,
+    pub owed: i128,
+    pub fees: i128,
+}
+#[contracttype]
+#[derive(Clone)]
+pub struct Config {
+    pub admin: Address,
+    pub token: Address,
+    pub feed: Address,
+    pub backup: Option<Address>,
+}
+#[contracttype]
+#[derive(Clone)]
+pub struct Order {
+    pub asset: Symbol,
+    pub expiry: u64,
+    pub side: Symbol,
+    pub strike: i128,
+    pub upper: i128,
+    pub units: u32,
+}
+impl Order {
+    fn wins(&self, p: i128) -> bool {
+        if self.side == symbol_short!("Below") {
+            p <= self.strike
+        } else if self.side == symbol_short!("Above") {
+            p > self.strike
+        } else {
+            p > self.strike && p <= self.upper
+        }
+    }
+    fn payout(&self) -> i128 {
+        self.units as i128 * USD
+    }
+}
+#[contracttype]
+#[derive(Clone)]
+pub struct Position {
+    pub order: Order,
+    pub cost: i128,
+    pub resolved: bool,
+    pub paid: bool,
+}
+#[contracttype]
+#[derive(Clone)]
+pub enum Key {
+    Config,
+    Pool,
+    Floor(Symbol),
+    Market(Symbol, u64),
+    Exposure(Symbol, u64, i128),
+    Balance(Address),
+    Count(Address),
+    Trade(Address, u32),
+}
+fn read<T: TryFromVal<Env, Val>>(e: &Env, k: &Key) -> Option<T> {
+    let db = e.storage().persistent();
+    let v = db.get(k);
+    if v.is_some() {
+        db.extend_ttl(k, 100000, 3000000)
+    }
+    v
+}
+fn write<T: IntoVal<Env, Val>>(e: &Env, k: &Key, v: &T) {
+    let db = e.storage().persistent();
+    db.set(k, v);
+    db.extend_ttl(k, 100000, 3000000);
+    e.storage().instance().extend_ttl(100000, 3000000);
+}
+fn config(e: &Env) -> Config {
+    read(e, &Key::Config).unwrap()
+}
+fn transfer(e: &Env, from: &Address, to: &Address, value: i128) {
+    token::Client::new(e, &config(e).token).transfer(from, to, &value)
+}
+fn floor(e: &Env, a: Symbol) -> i128 {
+    read(e, &Key::Floor(a)).unwrap()
+}
+fn market(o: &Order) -> Key {
+    Key::Market(o.asset.clone(), o.expiry)
+}
+fn limit(e: &Env, o: &Order, k: i128, cap: i128) {
+    let key = Key::Exposure(o.asset.clone(), o.expiry, k);
+    let total = read::<i128>(e, &key).unwrap_or(0) + o.payout();
+    assert!(total <= cap, "exposure limit");
+    write(e, &key, &total)
+}
+#[contractimpl]
+impl Strikeline {
+    pub fn __constructor(e: Env, cfg: Config) {
+        assert_eq!(token::Client::new(&e, &cfg.token).decimals(), 7);
+        write(&e, &Key::Config, &cfg);
+        write(
+            &e,
+            &Key::Pool,
+            &Pool {
+                cash: 0,
+                locked: 0,
+                shares: 0,
+                owed: 0,
+                fees: 0,
+            },
+        );
+        for (asset, percent) in [
+            (symbol_short!("BTC"), 60),
+            (symbol_short!("ETH"), 80),
+            (symbol_short!("XLM"), 100),
+        ] {
+            write(&e, &Key::Floor(asset), &(Q * percent / 100))
+        }
+    }
+    pub fn set_floor(e: Env, asset: Symbol, value: i128) {
+        config(&e).admin.require_auth();
+        floor(&e, asset.clone());
+        assert!((Q / 100..=20 * Q).contains(&value));
+        write(&e, &Key::Floor(asset), &value)
+    }
+    pub fn create(e: Env, asset: Symbol, expiry: u64) {
+        floor(&e, asset.clone());
+        let now = e.ledger().timestamp();
+        assert!(expiry % 300 == 0 && expiry > now + 120 && expiry <= now + 86400);
+        Created {
+            asset: asset.clone(),
+            expiry,
+        }
+        .publish(&e);
+        let key = Key::Market(asset, expiry);
+        assert!(!e.storage().persistent().has(&key));
+        write(&e, &key, &0i128)
+    }
+    pub fn price(e: Env, asset: Symbol, expiry: u64) -> Option<i128> {
+        read(&e, &Key::Market(asset, expiry))
+    }
+    pub fn quote(e: Env, o: Order) -> i128 {
+        let now = e.ledger().timestamp();
+        assert!(
+            o.expiry > now + 120 && read::<i128>(&e, &market(&o)) == Some(0),
+            "closed"
+        );
+        assert!(o.units > 0);
+        let (spot, v) = oracle::recent(
+            &e,
+            &config(&e).feed,
+            o.asset.clone(),
+            floor(&e, o.asset.clone()),
+        );
+        let call = |k| above(spot, k, v, o.expiry - now);
+        let a = call(o.strike);
+        let fair = if o.side == symbol_short!("Range") {
+            assert!(o.upper > o.strike);
+            a - call(o.upper)
+        } else {
+            assert_eq!(o.upper, 0);
+            if o.side == symbol_short!("Above") {
+                a
+            } else {
+                assert_eq!(o.side, symbol_short!("Below"));
+                Q - a
+            }
+        };
+        (premium(fair) * o.payout() + Q - 1) / Q
+    }
+    pub fn count(e: Env, user: Address) -> u32 {
+        read(&e, &Key::Count(user)).unwrap_or(0)
+    }
+    pub fn position(e: Env, user: Address, id: u32) -> Position {
+        read(&e, &Key::Trade(user, id)).unwrap()
+    }
+    pub fn buy(e: Env, user: Address, o: Order, max_cost: i128) -> u32 {
+        user.require_auth();
+        let cost = Self::quote(e.clone(), o.clone());
+        assert!(cost <= max_cost, "slippage");
+        let mut p = Self::pool(e.clone());
+        let equity = p.cash - p.owed;
+        assert!(p.locked + o.payout() <= p.cash && p.shares > 0, "liquidity");
+        limit(&e, &o, 0, equity / 5);
+        limit(&e, &o, o.strike, equity / 20);
+        if o.upper > 0 {
+            limit(&e, &o, o.upper, equity / 20)
+        }
+        transfer(&e, &user, &e.current_contract_address(), cost);
+        p.cash += cost;
+        p.locked += o.payout();
+        p.fees += cost;
+        write(&e, &Key::Pool, &p);
+        let id = Self::count(e.clone(), user.clone());
+        Bought {
+            user: user.clone(),
+            id,
+            asset: o.asset.clone(),
+            expiry: o.expiry,
+        }
+        .publish(&e);
+        write(&e, &Key::Count(user.clone()), &(id + 1));
+        write(
+            &e,
+            &Key::Trade(user, id),
+            &Position {
+                order: o,
+                cost,
+                resolved: false,
+                paid: false,
+            },
+        );
+        id
+    }
+    pub fn settle(e: Env, asset: Symbol, expiry: u64) -> i128 {
+        let key = Key::Market(asset.clone(), expiry);
+        assert!(e.ledger().timestamp() >= expiry && read::<i128>(&e, &key) == Some(0));
+        let cfg = config(&e);
+        let price = oracle::exact(&e, &cfg.feed, asset.clone(), expiry);
+        if let Some(b) = cfg.backup {
+            let other = oracle::exact(&e, &b, asset, expiry);
+            assert!((price - other).abs() * 100 <= price, "oracle disagreement");
+        }
+        write(&e, &key, &price);
+        price
+    }
+    pub fn resolve(e: Env, user: Address, id: u32) -> bool {
+        let mut pos = Self::position(e.clone(), user.clone(), id);
+        let price = read::<i128>(&e, &market(&pos.order)).unwrap();
+        assert!(price > 0);
+        let won = pos.order.wins(price);
+        if !pos.resolved {
+            let mut p = Self::pool(e.clone());
+            if won {
+                p.owed += pos.order.payout()
+            } else {
+                p.locked -= pos.order.payout()
+            }
+            pos.resolved = true;
+            write(&e, &Key::Pool, &p);
+            write(&e, &Key::Trade(user, id), &pos)
+        }
+        won
+    }
+    pub fn redeem(e: Env, user: Address, id: u32) {
+        assert!(Self::resolve(e.clone(), user.clone(), id));
+        let mut pos = Self::position(e.clone(), user.clone(), id);
+        assert!(!pos.paid);
+        let mut p = Self::pool(e.clone());
+        let amount = pos.order.payout();
+        p.cash -= amount;
+        p.locked -= amount;
+        p.owed -= amount;
+        pos.paid = true;
+        write(&e, &Key::Pool, &p);
+        write(&e, &Key::Trade(user.clone(), id), &pos);
+        transfer(&e, &e.current_contract_address(), &user, amount)
+    }
+}
+#[cfg(test)]
+mod tests;

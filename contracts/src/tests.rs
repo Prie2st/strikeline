@@ -1,0 +1,153 @@
+use super::*;
+use oracle::{Asset, PriceData};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger},
+    Vec,
+};
+#[contract]
+struct Mock;
+#[contractimpl]
+impl Mock {
+    pub fn prices(e: Env, _asset: Asset, records: u32) -> Option<Vec<PriceData>> {
+        let mut out = Vec::new(&e);
+        for i in 0..records {
+            out.push_back(PriceData {
+                price: 100 * Q,
+                timestamp: 6000 - i as u64 * 300,
+            })
+        }
+        Some(out)
+    }
+    pub fn price(e: Env, _asset: Asset, timestamp: u64) -> Option<PriceData> {
+        let value = e.storage().instance().get(&1u32).unwrap_or(101 * Q);
+        Some(PriceData {
+            price: value,
+            timestamp: if value == 0 {
+                timestamp - 300
+            } else {
+                timestamp
+            },
+        })
+    }
+}
+struct Fixture {
+    e: Env,
+    id: Address,
+    user: Address,
+    feed: Address,
+    token: Address,
+}
+fn setup() -> Fixture {
+    let e = Env::default();
+    e.mock_all_auths();
+    e.ledger().set_timestamp(6000);
+    let user = Address::generate(&e);
+    let token = e.register_stellar_asset_contract_v2(user.clone()).address();
+    token::StellarAssetClient::new(&e, &token).mint(&user, &(10000 * USD));
+    let feed = e.register(Mock, ());
+    let backup = Some(e.register(Mock, ()));
+    let id = e.register(
+        Strikeline,
+        (Config {
+            admin: user.clone(),
+            token: token.clone(),
+            feed: feed.clone(),
+            backup,
+        },),
+    );
+    let c = StrikelineClient::new(&e, &id);
+    assert_eq!(c.deposit(&user, &(1000 * USD)), 1000 * USD);
+    c.create(&symbol_short!("BTC"), &6900);
+    Fixture {
+        e,
+        id,
+        user,
+        feed,
+        token,
+    }
+}
+fn order(side: Symbol) -> Order {
+    Order {
+        asset: symbol_short!("BTC"),
+        expiry: 6900,
+        side,
+        strike: 100 * Q,
+        upper: 0,
+        units: 10,
+    }
+}
+#[test]
+fn lifecycle() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let u = &f.user;
+    let a = order(symbol_short!("Above"));
+    let b = order(symbol_short!("Below"));
+    let r = Order {
+        upper: 101 * Q,
+        ..order(symbol_short!("Range"))
+    };
+    let mut fees = 0;
+    for o in [&a, &b, &r] {
+        let cost = c.quote(o);
+        fees += cost;
+        c.buy(u, o, &cost);
+    }
+    assert_eq!(c.pool().locked, 30 * USD);
+    assert!(c.try_withdraw(u, &(1000 * USD)).is_err());
+    assert!(c.try_redeem(u, &0).is_err());
+    assert!(c.try_settle(&a.asset, &6900).is_err());
+    f.e.ledger().set_timestamp(7200);
+    c.settle(&a.asset, &6900);
+    assert!(!c.resolve(u, &1));
+    assert!(!c.resolve(u, &1));
+    assert!(c.try_redeem(u, &1).is_err());
+    assert_eq!(c.pool().locked, 20 * USD);
+    assert!(c.resolve(u, &2));
+    assert_eq!(c.pool().owed, 10 * USD);
+    c.redeem(u, &0);
+    c.redeem(u, &2);
+    assert!(c.try_redeem(u, &0).is_err());
+    assert_eq!(c.pool().locked, 0);
+    assert_eq!(c.withdraw(u, &(1000 * USD)), 980 * USD + fees);
+    assert_eq!(token::Client::new(&f.e, &f.token).balance(u), 10000 * USD);
+}
+#[test]
+fn rejects_bad_trades() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let u = &f.user;
+    let mut a = order(symbol_short!("Above"));
+    assert!(c.try_create(&a.asset, &7000).is_err());
+    assert!(c.try_create(&a.asset, &6900).is_err());
+    assert!(c.try_buy(u, &a, &(c.quote(&a) - 1)).is_err());
+    a.units = 51;
+    assert!(c.try_buy(u, &a, &(51 * USD)).is_err());
+    assert_eq!(c.count(u), 0);
+    a.units = 50;
+    for i in 0..4 {
+        a.strike = (100 + i) * Q;
+        c.buy(u, &a, &(50 * USD));
+    }
+    a.strike = 110 * Q;
+    assert!(c.try_buy(u, &a, &(50 * USD)).is_err());
+    f.e.ledger().set_timestamp(6601);
+    assert!(c.try_quote(&a).is_err());
+    f.e.ledger().set_timestamp(6780);
+    assert!(c.try_quote(&a).is_err());
+}
+#[test]
+fn retry_settlement() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let asset = symbol_short!("BTC");
+    f.e.ledger().set_timestamp(6900);
+    for v in [0, 200 * Q] {
+        f.e.as_contract(&f.feed, || f.e.storage().instance().set(&1u32, &v));
+        assert!(c.try_settle(&asset, &6900).is_err());
+        assert_eq!(c.price(&asset, &6900), Some(0))
+    }
+    f.e.as_contract(&f.feed, || f.e.storage().instance().set(&1u32, &(101 * Q)));
+    assert_eq!(c.settle(&asset, &6900), 101 * Q);
+    assert!(c.try_settle(&asset, &6900).is_err());
+}
