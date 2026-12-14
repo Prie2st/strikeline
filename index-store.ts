@@ -15,6 +15,8 @@ type Position = {
   close: string | null;
   redemption: string | null;
   settlement: string | null;
+  refund_tx?: string | null;
+  void_tx?: string | null;
 };
 export function outcome(row: Position) {
   if (!row.close) return undefined;
@@ -38,6 +40,8 @@ export class IndexStore {
   CREATE TABLE IF NOT EXISTS positions(user TEXT NOT NULL,id INTEGER NOT NULL,asset TEXT NOT NULL,expiry INTEGER NOT NULL,side TEXT NOT NULL,strike TEXT NOT NULL,upper TEXT NOT NULL,units INTEGER NOT NULL,cost TEXT NOT NULL,tx TEXT NOT NULL,PRIMARY KEY(user,id));
   CREATE TABLE IF NOT EXISTS settlements(asset TEXT NOT NULL,expiry INTEGER NOT NULL,close TEXT NOT NULL,settlement TEXT NOT NULL,PRIMARY KEY(asset,expiry));
   CREATE TABLE IF NOT EXISTS redemptions(user TEXT NOT NULL,id INTEGER NOT NULL,redemption TEXT NOT NULL,PRIMARY KEY(user,id));
+  CREATE TABLE IF NOT EXISTS voids(asset TEXT NOT NULL,expiry INTEGER NOT NULL,void_tx TEXT NOT NULL,PRIMARY KEY(asset,expiry));
+  CREATE TABLE IF NOT EXISTS refunds(user TEXT NOT NULL,id INTEGER NOT NULL,refund_tx TEXT NOT NULL,PRIMARY KEY(user,id));
   CREATE VIEW IF NOT EXISTS history AS SELECT p.*,s.close,s.settlement,r.redemption FROM positions p LEFT JOIN settlements s USING(asset,expiry) LEFT JOIN redemptions r USING(user,id);`);
     if (this.checkpoint()?.market && this.checkpoint()?.market !== market)
       throw Error("Wrong market database");
@@ -63,7 +67,16 @@ export class IndexStore {
         )
           continue;
         const kind = scValToNative(event.topic[0]);
-        if (!["created", "bought", "settled", "redeemed"].includes(kind))
+        if (
+          ![
+            "created",
+            "bought",
+            "settled",
+            "redeemed",
+            "voided",
+            "refunded",
+          ].includes(kind)
+        )
           continue;
         const v = scValToNative(event.value);
         const payload = JSON.stringify(v, (_, value) =>
@@ -97,6 +110,18 @@ export class IndexStore {
             v.price.toString(),
             event.txHash,
           );
+        if (kind === "voided")
+          db.prepare("INSERT INTO voids VALUES(?,?,?)").run(
+            v.asset,
+            Number(v.expiry),
+            event.txHash,
+          );
+        if (kind === "refunded")
+          db.prepare("INSERT INTO refunds VALUES(?,?,?)").run(
+            v.user,
+            v.id,
+            event.txHash,
+          );
         if (kind === "redeemed")
           db.prepare("INSERT INTO redemptions VALUES(?,?,?)").run(
             v.user,
@@ -119,7 +144,9 @@ export class IndexStore {
   positions(user: string) {
     return (
       this.db
-        .prepare("SELECT * FROM history WHERE user=? ORDER BY id DESC")
+        .prepare(
+          "SELECT * FROM history LEFT JOIN voids USING(asset,expiry) LEFT JOIN refunds USING(user,id) WHERE user=? ORDER BY id DESC",
+        )
         .all(user) as Position[]
     ).map((row) => ({ ...row, won: outcome(row) }));
   }

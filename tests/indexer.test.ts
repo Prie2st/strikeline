@@ -12,30 +12,30 @@ import {
 } from "@stellar/stellar-sdk";
 import { IndexStore, sync } from "../index-store";
 import { rank } from "../ranking";
-const events = readFileSync(
-  new URL("./contract-events.hex", import.meta.url),
-  "utf8",
-)
-  .trim()
-  .split(/\r?\n/)
-  .map((line, i) => {
-    const e = xdr.ContractEvent.fromXdr(line, "hex");
-    if (e.body.type !== "v0" || !e.contractId) throw Error("invalid fixture");
-    return {
-      type: "contract" as const,
-      contractId: new Contract(
-        StrKey.encodeContract(Buffer.from(e.contractId.value)),
-      ),
-      ledger: i + 20,
-      topic: e.body.v0.topics,
-      value: e.body.v0.data,
-      id: String(i),
-      txHash: "test-" + i,
-      ledgerClosedAt: "",
-      transactionIndex: 0,
-      operationIndex: 0,
-    };
-  });
+function fixtures(file: string) {
+  return readFileSync(new URL(file, import.meta.url), "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .map((line, i) => {
+      const e = xdr.ContractEvent.fromXdr(line, "hex");
+      if (e.body.type !== "v0" || !e.contractId) throw Error("invalid fixture");
+      return {
+        type: "contract" as const,
+        contractId: new Contract(
+          StrKey.encodeContract(Buffer.from(e.contractId.value)),
+        ),
+        ledger: i + 20,
+        topic: e.body.v0.topics,
+        value: e.body.v0.data,
+        id: String(i),
+        txHash: "test-" + i,
+        ledgerClosedAt: "",
+        transactionIndex: 0,
+        operationIndex: 0,
+      };
+    });
+}
+const events = fixtures("./contract-events.hex");
 const market = events[0].contractId.contractId();
 const user = scValToNative(events[1].value).user;
 test("replay Soroban XDR, restart from cursor, settle once and redeem", async (t) => {
@@ -122,4 +122,21 @@ test("exact net ordering with deterministic ties", () => {
     rank(results).map((row) => row.user),
     ["C", "A", "B"],
   );
+});
+
+test("void releases both positions, only the paid refund appears, neither is ranked", (t) => {
+  const store = new IndexStore(market, ":memory:");
+  t.after(() => store.db.close());
+  const batch = { events: fixtures("./refund-events.hex"), cursor: "done" };
+  store.apply(batch, 10);
+  store.apply(batch, 10);
+  const rows = store.positions(user);
+  assert.deepEqual(
+    rows.map((r) => [r.void_tx, r.refund_tx, r.won, r.redemption]),
+    [
+      ["test-3", null, undefined, null],
+      ["test-3", "test-4", undefined, null],
+    ],
+  );
+  assert.deepEqual(store.leaderboard(), []);
 });

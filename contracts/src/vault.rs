@@ -1,7 +1,12 @@
 use super::*;
 impl Pool {
     pub(super) fn save(&self, e: &Env) {
-        assert!(self.owed >= 0 && self.owed <= self.locked && self.locked <= self.cash);
+        assert!(
+            self.fees >= 0
+                && self.owed >= 0
+                && self.owed <= self.locked
+                && self.locked <= self.cash
+        );
         assert!(self.shares >= 0 && (self.shares == 0) == (self.cash == self.owed));
         write(e, &Key::Pool, self)
     }

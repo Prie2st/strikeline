@@ -31,7 +31,7 @@ flowchart LR
   Vault -->|shares| LP
   Market <-->|reserve and pay| Vault
   Feed[Reflector] -->|history and exact tick| Market
-  Keeper -->|create, settle, resolve| Market
+  Keeper -->|create, settle, resolve, void, refund| Market
   Market -->|winning redemption| Buyer
 ```
 
@@ -49,9 +49,9 @@ Volatility uses the annualized root mean square of consecutive five-minute log r
 
 The contract mints transferable seven-decimal sUSDC shares at (cash − resolved unpaid wins) / shares, starting at one. Each purchase locks its entire possible payout. An asset and expiry may accept up to 20% of current equity, and each exact strike up to 5%, counting both boundaries of a Range. These are admission checks. They do not rebalance after withdrawal or aggregate nearby strikes.
 
-Withdrawals pay a proportional share of free cash, rounded down. With 1,000 USDC in the pool and 100 locked, burning 10% of the shares returns 90 USDC. Those shares give up their claim to any reserves released later. The final LP cannot exit until all positions are resolved. Depositors buy at the higher book value, which includes open premiums. The difference can be substantial when utilization is high. Both operations require a positive signed minimum output. The UI uses 0.5% tolerance.
+Withdrawals pay a proportional share of free cash, rounded down. With 1,000 USDC in the pool and 100 locked, burning 10% of the shares returns 90 USDC. Those shares give up their claim to any reserves released later. The final LP can exit once all remaining reserves back fixed winner payouts or refunds. Depositors buy at the higher book value, which includes open premiums. The difference can be substantial when utilization is high. Both operations require a positive signed minimum output. The UI uses 0.5% tolerance.
 
-Resolution releases losing reserves and records winner debts. Redemption sends funds only to the original owner, once. The contract checks that unpaid wins never exceed locked funds and locked funds never exceed cash. Share returns are cumulative estimates and may include unsettled premiums. Long-lived records use persistent storage with TTL extension.
+Resolution releases losing reserves and records winner debts. Redemption sends funds only to the original owner, once. The contract checks that unpaid wins plus pending refunds never exceed locked funds and locked funds never exceed cash. Share returns are cumulative estimates and may include unsettled premiums. Long-lived records use persistent storage with TTL extension.
 
 ### Oracles and keeper
 
@@ -59,7 +59,22 @@ The keeper targets UTC quarter-hour, hourly, four-hour and daily boundaries. The
 
 On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-second resolution and exact historical reads for all three assets. A request for 12 intervals returned 13 samples. The live chart uses up to one hour because larger requests including 48 and 288 returned no series. Deployment checks Reflector’s USD base, decimals and resolution and rejects identical primary and secondary addresses. Quotes reject stale data over 600 seconds old, future or misaligned ticks, duplicate timestamps, gaps and out-of-bounds prices. A missing or mismatched expiry tick aborts settlement. RedStone provides an independent price check. Only the exact Reflector price determines the winner.
 
-Run one keeper continuously. It journals creation and purchase events plus a cursor in a local JSON file, retries on subsequent passes and logs successful transaction hashes. Its first scan covers up to 15,000 ledgers. Preserve the journal. Reflector retains about 24 hours. An outage past that period can leave collateral locked indefinitely. There is no fallback to the latest price or admin override.
+Run one keeper continuously to maximize the chance of settlement. Each purchase records a persistent, sequential ticket. The keeper scans up to 50 tickets per pass using `ticket_count` and `ticket(index)`, atomically saves pending work and the next index to `.keeper-<market>.json`, and retries failures. Restarting without the journal replays tickets from zero and checks on-chain status before acting. Recovery is independent of RPC event retention. A large backlog takes multiple passes. Archived Soroban entries may require restoration.
+
+### Recovery during downtime
+
+The 24-hour settlement window matches Reflector’s approximate history. The contract uses ledger time. From expiry until just before expiry + 86,400 seconds, anyone can call `settle` with the usual oracle checks. A recorded close is final. Anyone may call `resolve(user, id)` to unlock losing reserves or record a winning debt even years later, subject to state availability. Winners can redeem as usual.
+
+At the deadline an unsettled market can only be voided. The first successful `void_market(asset, expiry)` releases the full market’s excess reserves in one transaction without querying oracles or looping over trades. For example, with $100 of payouts reserved and $32 of premiums, $68 becomes free and $32 stays reserved for refunds. The vault removes those premiums from earnings. LPs can withdraw free cash without waiting for traders.
+
+Portfolio offers **Settle market** after expiry and **Refund** after the deadline for unsettled trades on testnet. Anyone can submit `refund(user, id)`, which also voids the market if needed and returns the exact premium once to the original wallet. Network fees are separate. Time alone moves no funds. If the keeper is offline, a funded caller must submit the transaction. A restarted keeper voids first, then retries each refund separately so a failed token transfer leaves only that refund pending.
+
+For manual recovery after deployment, set `SIGNER` to a funded testnet alias, `ASSET` to the asset symbol, `EXPIRY` to its Unix timestamp in seconds and `OWNER` and `POSITION_ID` to the purchase wallet and per-wallet position number. Skip the first command if the market is already voided.
+
+```sh
+stellar contract invoke --network testnet --id "$MARKET_ID" --source-account "$SIGNER" -- void_market --asset "$ASSET" --expiry "$EXPIRY"
+stellar contract invoke --network testnet --id "$MARKET_ID" --source-account "$SIGNER" -- refund --user "$OWNER" --id "$POSITION_ID"
+```
 
 ### Secondary oracle verification
 
@@ -74,7 +89,7 @@ Run `npm run compare:oracles` with the provider addresses and Chainlink data IDs
 
 **Chainlink** supports deeper historical queries. The comparison resolves the proxy’s cache via `get_cache`, checks USD descriptions, 18 decimals and freeze flags, reads the latest and prior proxy rounds, and queries the cache’s `find_round` with `AtOrBefore`. The 32-byte feed IDs in the example came from cache `FeedUpdated` events and were confirmed via the proxy. Three BTC and one XLM observations were older than the allowed window. Chainlink is used for comparison only.
 
-**Settlement availability.** Stale, missing, malformed or divergent RedStone data blocks settlement. The keeper retries, but later prices cannot replace a missing pre-expiry report. In an earlier sample ending 16:55 UTC, one XLM observation was already too old. If the only valid report rolls out of history or a disagreement persists, collateral can remain locked indefinitely even within Reflector’s retention window. Keep the keeper online. There is no automatic bypass, refund or administrator override. Address this risk before considering real funds.
+**Settlement availability.** Missing, stale, malformed or divergent RedStone data blocks settlement. Later prices cannot replace a missing pre-expiry report. If verification fails throughout the settlement window, everyone in that market receives the premium refund option, including traders who expected a winning payout. This creates an incentive for a losing party to delay settlement. Independent callers can reduce that risk by settling promptly. There is no administrator override.
 
 ### Indexer and leaderboard
 
@@ -82,8 +97,8 @@ Local demo mode ranks only the simulated wallet in this browser. Open a position
 
 After deployment, set `MARKET_ID` and run `npm run indexer` alongside the keeper and web app. The read-only service requires no signing key. It listens on 127.0.0.1:8787. Vite forwards `/api/` to it. A production web host needs the same reverse proxy. Run one writer per database and preserve `.index-<market>.sqlite` across restarts. This prototype targets small datasets.
 
-- `GET /api/positions?user=<address>` returns newest-first history with purchase, settlement and redemption hashes. Portfolio falls back to RPC when the index is missing, stale, behind a recent write or missing positions.
-- `GET /api/leaderboard` ranks wallets by net settled USDC in seven-decimal base units. Each settled position contributes its payout earned minus the purchase premium. Open positions, network fees and vault activity are excluded. Redemption never counts twice. Ties sort by wallet address.
+- `GET /api/positions?user=<address>` returns newest-first history with purchase, settlement, redemption, void and refund hashes. Portfolio falls back to RPC when the index is missing, stale, behind a recent write or missing positions.
+- `GET /api/leaderboard` ranks wallets by net settled USDC in seven-decimal base units. Each settled position contributes its payout earned minus the purchase premium. Open and voided positions, network fees and vault activity are excluded. Redemption never counts twice. Ties sort by wallet address.
 - Each batch commits event IDs, derived records and the restart cursor together. On first start the indexer reads from the oldest retained RPC ledger. Start it promptly because public RPC only retains about a week. Keep backups. If the cursor expires, recover missing ledgers from an archive before resuming for complete rankings. The displayed start ledger describes coverage. A stale warning means results may be incomplete.
 
 ## Verification

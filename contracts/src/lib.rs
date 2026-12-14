@@ -7,6 +7,28 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, token, Address, Env, IntoVal, Symbol,
     TryFromVal, Val,
 };
+const SETTLEMENT_WINDOW: u64 = 86400;
+#[soroban_sdk::contractevent]
+pub struct Voided {
+    pub asset: Symbol,
+    pub expiry: u64,
+    pub premiums: i128,
+    pub released: i128,
+}
+#[soroban_sdk::contractevent]
+pub struct Refunded {
+    pub user: Address,
+    pub id: u32,
+    pub amount: i128,
+}
+#[contracttype]
+#[derive(Clone)]
+pub struct Ticket {
+    pub user: Address,
+    pub id: u32,
+    pub asset: Symbol,
+    pub expiry: u64,
+}
 const USD: i128 = 10_000_000;
 #[soroban_sdk::contractevent]
 pub struct Bought {
@@ -99,6 +121,10 @@ pub enum Key {
     Balance(Address),
     Count(Address),
     Trade(Address, u32),
+    Premiums(Symbol, u64),
+    Voided(Symbol, u64),
+    Tickets,
+    Ticket(u64),
 }
 fn read<T: TryFromVal<Env, Val>>(e: &Env, k: &Key) -> Option<T> {
     let db = e.storage().persistent();
@@ -226,6 +252,13 @@ impl Strikeline {
     pub fn position(e: Env, user: Address, id: u32) -> Position {
         read(&e, &Key::Trade(user, id)).unwrap()
     }
+    // A durable discovery path even when the RPC event cursor has expired.
+    pub fn ticket_count(e: Env) -> u64 {
+        read(&e, &Key::Tickets).unwrap_or(0)
+    }
+    pub fn ticket(e: Env, index: u64) -> Ticket {
+        read(&e, &Key::Ticket(index)).unwrap()
+    }
     pub fn buy(e: Env, user: Address, o: Order, max_cost: i128) -> u32 {
         user.require_auth();
         let cost = Self::quote(e.clone(), o.clone());
@@ -244,6 +277,24 @@ impl Strikeline {
         p.fees += cost;
         p.save(&e);
         let id = Self::count(e.clone(), user.clone());
+        let premiums = Key::Premiums(o.asset.clone(), o.expiry);
+        write(
+            &e,
+            &premiums,
+            &(read::<i128>(&e, &premiums).unwrap_or(0) + cost),
+        );
+        let index = Self::ticket_count(e.clone());
+        write(
+            &e,
+            &Key::Ticket(index),
+            &Ticket {
+                user: user.clone(),
+                id,
+                asset: o.asset.clone(),
+                expiry: o.expiry,
+            },
+        );
+        write(&e, &Key::Tickets, &(index + 1));
         Bought {
             cost,
             units: o.units,
@@ -271,7 +322,12 @@ impl Strikeline {
     }
     pub fn settle(e: Env, asset: Symbol, expiry: u64) -> i128 {
         let key = Key::Market(asset.clone(), expiry);
-        assert!(e.ledger().timestamp() >= expiry && read::<i128>(&e, &key) == Some(0));
+        let now = e.ledger().timestamp();
+        assert!(
+            now >= expiry && now - expiry < SETTLEMENT_WINDOW,
+            "outside settlement window"
+        );
+        assert!(read::<i128>(&e, &key) == Some(0));
         let cfg = config(&e);
         let price = oracle::exact(&e, &cfg.feed, asset.clone(), expiry);
         let secondary = if let Some(red) = cfg.redstone {
@@ -291,6 +347,65 @@ impl Strikeline {
         }
         .publish(&e);
         price
+    }
+    pub fn voided(e: Env, asset: Symbol, expiry: u64) -> bool {
+        read(&e, &Key::Voided(asset, expiry)).unwrap_or(false)
+    }
+    // No oracle calls or iteration. The total at strike zero includes every
+    // order once, including ranges, and no position can resolve before settle.
+    pub fn void_market(e: Env, asset: Symbol, expiry: u64) {
+        let now = e.ledger().timestamp();
+        assert!(
+            now >= expiry && now - expiry >= SETTLEMENT_WINDOW,
+            "settlement still possible"
+        );
+        assert!(
+            Self::price(e.clone(), asset.clone(), expiry) == Some(0),
+            "missing or settled"
+        );
+        assert!(
+            !Self::voided(e.clone(), asset.clone(), expiry),
+            "already voided"
+        );
+        let payouts = read::<i128>(&e, &Key::Exposure(asset.clone(), expiry, 0)).unwrap_or(0);
+        let premiums = read::<i128>(&e, &Key::Premiums(asset.clone(), expiry)).unwrap_or(0);
+        assert!((payouts == 0) == (premiums == 0) && premiums <= payouts);
+        let released = payouts - premiums;
+        let mut p = Self::pool(e.clone());
+        p.locked -= released;
+        p.owed += premiums;
+        p.fees -= premiums;
+        p.save(&e);
+        write(&e, &Key::Voided(asset.clone(), expiry), &true);
+        Voided {
+            asset,
+            expiry,
+            premiums,
+            released,
+        }
+        .publish(&e);
+    }
+    // Any caller may sponsor this action. Only the recorded owner is paid.
+    pub fn refund(e: Env, user: Address, id: u32) -> i128 {
+        let key = Key::Trade(user.clone(), id);
+        let mut pos = Self::position(e.clone(), user.clone(), id);
+        assert!(!pos.paid && !pos.resolved, "already finalized");
+        let o = &pos.order;
+        if !Self::voided(e.clone(), o.asset.clone(), o.expiry) {
+            Self::void_market(e.clone(), o.asset.clone(), o.expiry);
+        }
+        let amount = pos.cost;
+        let mut p = Self::pool(e.clone());
+        p.owed -= amount;
+        p.locked -= amount;
+        p.cash -= amount;
+        p.save(&e);
+        pos.resolved = true;
+        pos.paid = true;
+        write(&e, &key, &pos);
+        transfer(&e, &e.current_contract_address(), &user, amount);
+        Refunded { user, id, amount }.publish(&e);
+        amount
     }
     pub fn resolve(e: Env, user: Address, id: u32) -> bool {
         let mut pos = Self::position(e.clone(), user.clone(), id);

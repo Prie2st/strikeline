@@ -1,19 +1,13 @@
-import {
-  Keypair,
-  TransactionBuilder,
-  scValToNative,
-} from "@stellar/stellar-sdk";
+import { scan, recover, type Journal } from "./recovery";
+import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  addr,
-  uint,
   sym,
   time,
   assets,
   periods,
   expiry,
-  server,
   networkPassphrase,
   read,
   send,
@@ -37,67 +31,31 @@ async function invoke(method: string, ...args: Arg[]) {
   );
   console.log(method, hash);
 }
-type Entry = {
-  asset: string;
-  expiry: number;
-  user?: string;
-  id?: number;
-  done?: boolean;
-};
 const file = ".keeper-" + id + ".json";
-const store: { cursor?: string; events: Record<string, Entry> } = existsSync(
-  file,
-)
+const store: Journal = existsSync(file)
   ? JSON.parse(readFileSync(file, "utf8"))
-  : { events: {} };
+  : { nextTicket: 0, pending: {} };
+const query = read.bind(null, id);
 function save() {
   writeFileSync(file + ".tmp", JSON.stringify(store));
   renameSync(file + ".tmp", file);
 }
-async function scan() {
-  const latest = await server.getLatestLedger();
-  const batch = await server.getEvents({
-    filters: [{ type: "contract", contractIds: [id] }],
-    limit: 500,
-    ...(store.cursor
-      ? { cursor: store.cursor }
-      : { startLedger: Math.max(1, latest.sequence - 15000) }),
-  });
-  for (const event of batch.events) {
-    if (event.inSuccessfulContractCall === false || !event.topic.length)
-      continue;
-    const kind = scValToNative(event.topic[0]);
-    if (kind !== "created" && kind !== "bought") continue;
-    const v = scValToNative(event.value);
-    if (v.asset && v.expiry)
-      store.events[event.id] ??= {
-        asset: v.asset,
-        user: v.user,
-        id: v.id,
-        expiry: Number(v.expiry),
-      };
-  }
-  store.cursor = batch.cursor;
-  save();
-  return Math.floor(Date.now() / 1000);
-}
 async function tick() {
-  const now = await scan();
-  for (const entry of Object.values(store.events)) {
-    if (entry.done || entry.expiry > now) continue;
+  try {
+    await scan(store, query);
+  } catch {
+    console.warn("Ticket sync incomplete. Retrying next pass.");
+  }
+  save();
+  const now = Math.floor(Date.now() / 1000);
+  for (const [key, entry] of Object.entries(store.pending)) {
     try {
-      const args = [sym(entry.asset), time(entry.expiry)];
-      if ((await read(id, "price", ...args)) === 0n)
-        await invoke("settle", ...args);
-      if (entry.user) {
-        const pos = [addr(entry.user), uint(entry.id!)];
-        if (!(await read(id, "position", ...pos)).resolved)
-          await invoke("resolve", ...pos);
+      if (await recover(entry, now, query, invoke)) {
+        delete store.pending[key];
+        save();
       }
-      entry.done = true;
-      save();
     } catch {
-      console.warn("Pending settlement", entry.asset, entry.expiry);
+      console.warn("Pending recovery", entry.asset, entry.expiry);
     }
   }
   for (const a of assets)
@@ -109,11 +67,13 @@ async function tick() {
           const args = [sym(a), time(end)];
           if ((await read(id, "price", ...args)) == null)
             await invoke("create", ...args);
+          store.pending[a + "-" + end] = { asset: a, expiry: end };
         } catch {
           console.warn("Retrying market", a, end);
         }
       }
     }
+  save();
 }
 do {
   try {

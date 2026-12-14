@@ -16,6 +16,7 @@ export type Trade = Order & {
   id: number;
   cost: number;
   paid: boolean;
+  voided?: boolean;
   outcome?: boolean;
   close?: number;
 };
@@ -87,6 +88,8 @@ type IndexedTrade = Omit<
   cost: string;
   close: string | null;
   redemption: string | null;
+  void_tx: string | null;
+  refund_tx: string | null;
   won?: boolean;
 };
 async function indexedPositions(
@@ -116,7 +119,8 @@ async function indexedPositions(
         strike: price(BigInt(t.strike)),
         upper: price(BigInt(t.upper)),
         cost: dollars(BigInt(t.cost)),
-        paid: !!t.redemption,
+        paid: !!t.redemption || !!t.refund_tx,
+        voided: !!t.void_tx,
         close: t.close ? price(BigInt(t.close)) : undefined,
         outcome: t.won,
       };
@@ -153,6 +157,9 @@ export async function snapshot(user: string, lastWrite = 0): Promise<State> {
       upper: price(o.upper),
       cost: dollars(pos.cost),
       paid: pos.paid,
+      voided:
+        !close &&
+        (await read(market, "voided", sym(o.asset), time(Number(o.expiry)))),
       close,
     });
   }

@@ -294,36 +294,49 @@ fn indexer_fixtures() {
         xdr::{Limits, WriteXdr},
     };
     use std::fmt::Write;
-    let f = setup();
-    let c = StrikelineClient::new(&f.e, &f.id);
-    let mut fixture = std::string::String::new();
-    let mut capture = || {
-        let events = f.e.events().all().filter_by_contract(&f.id);
-        assert_eq!(events.events().len(), 1);
-        for byte in events.events()[0].to_xdr(Limits::none()).unwrap() {
-            write!(fixture, "{byte:02x}").unwrap()
-        }
-        fixture.push('\n');
-    };
-    capture();
-    for side in [symbol_short!("Above"), symbol_short!("Below")] {
-        c.buy(&f.user, &order(side), &(10 * USD));
+    for cancel in [false, true] {
+        let f = setup();
+        let c = StrikelineClient::new(&f.e, &f.id);
+        let mut fixture = std::string::String::new();
+        let mut capture = || {
+            let events = f.e.events().all().filter_by_contract(&f.id);
+            assert_eq!(events.events().len(), 1);
+            for byte in events.events()[0].to_xdr(Limits::none()).unwrap() {
+                write!(fixture, "{byte:02x}").unwrap()
+            }
+            fixture.push('\n');
+        };
         capture();
+        for side in [symbol_short!("Above"), symbol_short!("Below")] {
+            c.buy(&f.user, &order(side), &(10 * USD));
+            capture();
+        }
+        if cancel {
+            f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW);
+            c.void_market(&symbol_short!("BTC"), &6900);
+            capture();
+            c.refund(&f.user, &0);
+            capture();
+        } else {
+            f.e.ledger().set_timestamp(6900);
+            c.settle(&symbol_short!("BTC"), &6900);
+            capture();
+            c.redeem(&f.user, &0);
+            capture();
+        }
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(if cancel {
+            "../tests/refund-events.hex"
+        } else {
+            "../tests/contract-events.hex"
+        });
+        if std::env::var_os("UPDATE_EVENT_FIXTURES").is_some() {
+            std::fs::write(&file, &fixture).unwrap();
+        }
+        assert_eq!(
+            fixture,
+            std::fs::read_to_string(file).unwrap().replace("\r\n", "\n")
+        );
     }
-    f.e.ledger().set_timestamp(6900);
-    c.settle(&symbol_short!("BTC"), &6900);
-    capture();
-    c.redeem(&f.user, &0);
-    capture();
-    let file =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/contract-events.hex");
-    if std::env::var_os("UPDATE_EVENT_FIXTURES").is_some() {
-        std::fs::write(&file, &fixture).unwrap();
-    }
-    assert_eq!(
-        fixture,
-        std::fs::read_to_string(file).unwrap().replace("\r\n", "\n")
-    );
 }
 
 use redstone::RedPoint;
@@ -422,4 +435,91 @@ fn redstone_asset_routing_and_inclusive_boundaries() {
         );
         assert_eq!(c.settle(&Symbol::new(&f.e, asset), &6900), price)
     }
+}
+
+#[test]
+fn timeout_releases_every_reserve_before_any_claim() {
+    let f = configured(true); // RedStone history is empty
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let other = Address::generate(&f.e);
+    let token = token::Client::new(&f.e, &f.token);
+    token.transfer(&f.user, &other, &(50 * USD));
+    let before = token.balance(&other);
+    let a = order(symbol_short!("Above"));
+    let r = Order {
+        upper: 102 * Q,
+        ..order(symbol_short!("Range"))
+    };
+    let x = c.quote(&a);
+    let y = c.quote(&r);
+    c.buy(&f.user, &a, &x);
+    c.buy(&other, &r, &y);
+    assert_eq!(c.ticket_count(), 2);
+    let ticket = c.ticket(&1);
+    assert_eq!(
+        (ticket.user, ticket.id, ticket.asset, ticket.expiry),
+        (other.clone(), 0, a.asset.clone(), 6900)
+    );
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW - 1);
+    assert!(c.try_settle(&a.asset, &6900).is_err());
+    assert!(c.try_refund(&other, &0).is_err());
+    assert!(c.try_void_market(&a.asset, &6900).is_err());
+    assert_eq!(c.pool().locked, 20 * USD);
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW);
+    f.e.set_auths(&[]);
+    assert!(c.try_void_market(&a.asset, &6600).is_err());
+    c.void_market(&a.asset, &6900);
+    assert!(c.voided(&a.asset, &6900));
+    assert!(c.try_void_market(&a.asset, &6900).is_err());
+    assert!(c.try_settle(&a.asset, &6900).is_err());
+    assert!(c.try_resolve(&other, &0).is_err());
+    assert!(c.try_redeem(&other, &0).is_err());
+    let p = c.pool();
+    assert_eq!(
+        (p.locked, p.owed, p.fees, p.cash),
+        (x + y, x + y, 0, 1000 * USD + x + y)
+    );
+    // The last LP may exit even while every refund is still outstanding.
+    f.e.mock_all_auths();
+    assert_eq!(c.withdraw(&f.user, &(1000 * USD), &1), 1000 * USD);
+    f.e.set_auths(&[]);
+    assert_eq!(c.refund(&other, &0), y);
+    assert_eq!(token.balance(&other), before);
+    assert!(c.try_refund(&other, &0).is_err());
+    assert_eq!(c.refund(&f.user, &0), x);
+    assert_eq!(token.balance(&f.id), 0);
+    let p = c.pool();
+    assert_eq!((p.locked, p.owed, p.cash), (0, 0, 0));
+}
+
+#[test]
+fn deadline_is_exclusive_and_refunds_do_not_touch_settled_claims() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let a = order(symbol_short!("Above"));
+    let b = Order {
+        asset: symbol_short!("ETH"),
+        ..order(symbol_short!("Below"))
+    };
+    c.create(&b.asset, &6900);
+    let x = c.quote(&a);
+    let y = c.quote(&b);
+    c.buy(&f.user, &a, &x);
+    c.buy(&f.user, &b, &y);
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW - 1);
+    c.settle(&a.asset, &6900);
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW);
+    // Even if a mock oracle still has data, there is no race to choose an outcome.
+    assert!(c.try_settle(&b.asset, &6900).is_err());
+    assert!(c.try_refund(&f.user, &0).is_err());
+    assert!(c.try_void_market(&a.asset, &6900).is_err());
+    assert!(!c.voided(&a.asset, &6900));
+    f.e.ledger().set_timestamp(6900 + 30 * 86400);
+    assert_eq!(c.refund(&f.user, &1), y);
+    assert_eq!(c.pool().fees, x);
+    assert_eq!(c.pool().locked, 10 * USD);
+    c.redeem(&f.user, &0);
+    assert_eq!(c.pool().cash, 990 * USD + x);
+    assert_eq!(c.pool().locked, 0);
+    assert!(c.try_refund(&f.user, &0).is_err());
 }

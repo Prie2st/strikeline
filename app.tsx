@@ -1,3 +1,4 @@
+import { settlementWindow } from "./recovery";
 import { Leaderboard } from "./Leaderboard";
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -27,6 +28,8 @@ import {
   assets,
   periods,
   expiry,
+  sym,
+  time as timestamp,
   addr,
   uint,
   usd,
@@ -257,17 +260,21 @@ function App() {
   const maxCost = cost
     ? Math.floor(Math.round(cost * 1e7) * (1 + Number(slip) / 100)) / 1e7
     : 0;
-  const openTrades = trades.filter((t) => !t.close);
-  const ready = trades.filter((t) => t.close && won(t) && !t.paid);
-  const paid = trades.filter((t) => t.paid);
+  const refundable = (t: (typeof trades)[number]) =>
+    !t.close && (t.voided || (live && time >= t.expiry + settlementWindow));
+  const openTrades = trades.filter((t) => !t.close && !refundable(t));
+  const ready = trades.filter(
+    (t) => !t.paid && (refundable(t) || (t.close && won(t))),
+  );
+  const paid = trades.filter((t) => t.paid && !t.voided);
   const shown = [
     trades,
     openTrades,
     ready,
-    trades.filter((t) => t.close && (t.paid || !won(t))),
+    trades.filter((t) => t.paid || (t.close && !won(t))),
   ][filter];
   const total = (items: typeof trades) =>
-    items.reduce((sum, t) => sum + t.units, 0);
+    items.reduce((sum, t) => sum + (refundable(t) ? t.cost : t.units), 0);
   const utilization = pool.cash ? (pool.locked * 100) / pool.cash : 0;
   const exit = pool.shares ? (pool.cash - pool.locked) / pool.shares : 1;
   const nav = pool.shares ? (pool.cash - pool.owed) / pool.shares : 1;
@@ -818,6 +825,8 @@ function App() {
                           : cost
                             ? "You could lose the full premium plus fees."
                             : "Waiting for a tradable quote"}
+                {live &&
+                  " If the market remains unsettled 24 hours after expiry, claim your premium back in Portfolio. Network fees still apply."}
                 {quoteFailed && (
                   <button onClick={() => reload((v) => v + 1)}>Retry</button>
                 )}
@@ -835,9 +844,12 @@ function App() {
                   <small>${fmt(total(openTrades))} potential payout</small>
                 </section>
                 <section>
-                  <small>Ready to redeem</small>
+                  <small>Ready to claim</small>
                   <strong>${fmt(total(ready))}</strong>
-                  <small>{ready.length} winning positions</small>
+                  <small>
+                    {ready.length} claims · {ready.filter(refundable).length}{" "}
+                    refunds
+                  </small>
                 </section>
                 <section>
                   <small>Total redeemed</small>
@@ -896,19 +908,45 @@ function App() {
                     <div>
                       ${fmt(t.cost)} paid
                       <small>
-                        {t.close
-                          ? "$" + fmt(won(t) ? t.units : 0) + " payout"
-                          : "$" + fmt(t.units) + " potential payout"}
+                        {refundable(t)
+                          ? "Premium refund"
+                          : t.close
+                            ? "$" + fmt(won(t) ? t.units : 0) + " payout"
+                            : "$" + fmt(t.units) + " potential payout"}
                       </small>
                     </div>
                     {t.paid ? (
-                      <span className="badge green">Redeemed</span>
+                      <span className="badge green">
+                        {t.voided ? "Refunded" : "Redeemed"}
+                      </span>
+                    ) : refundable(t) ? (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          action(() => submit("refund", addr(user), uint(t.id)))
+                        }
+                      >
+                        Refund ${fmt(t.cost)}
+                      </button>
                     ) : !t.close ? (
                       live ? (
                         time < t.expiry ? (
                           "Open"
                         ) : (
-                          "Settling"
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              action(() =>
+                                submit(
+                                  "settle",
+                                  sym(t.asset),
+                                  timestamp(t.expiry),
+                                ),
+                              )
+                            }
+                          >
+                            Settle market
+                          </button>
                         )
                       ) : (
                         <button onClick={() => settle(t.id)}>
@@ -954,7 +992,7 @@ function App() {
                   {Object.entries({
                     "Free liquidity": "$" + fmt(pool.cash - pool.locked),
                     "Reserved payouts": "$" + fmt(pool.locked),
-                    "Gross premiums": "$" + fmt(pool.fees),
+                    "Premiums less voids": "$" + fmt(pool.fees),
                     "Deposit price per share": "$" + fmt(nav, 7),
                     "Exit value per share": "$" + fmt(exit, 7),
                     "Estimated return per share": fmt((nav - 1) * 100, 3) + "%",
