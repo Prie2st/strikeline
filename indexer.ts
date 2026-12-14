@@ -34,8 +34,8 @@ createServer((req, res) => {
 );
 for (;;) {
   try {
-    const count = await sync(store, server);
-    status = count === 500 ? "syncing" : "ready";
+    const caughtUp = await sync(store, server);
+    status = caughtUp ? "ready" : "syncing";
     if (status === "syncing") continue;
   } catch (error) {
     status = "stale";

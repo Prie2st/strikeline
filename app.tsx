@@ -1,3 +1,4 @@
+import { Leaderboard } from "./Leaderboard";
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -89,6 +90,7 @@ function Coin({ i }: { i: number }) {
   );
 }
 function App() {
+  const lastWrite = React.useRef(0);
   const [page, go] = useState(0),
     [asset, choose] = useState(0),
     [menu, open] = useState(false),
@@ -135,7 +137,7 @@ function App() {
   useEffect(() => {
     if (!live) return;
     let active = true;
-    snapshot(user)
+    snapshot(user, lastWrite.current)
       .then((s) => active && update(s))
       .catch(
         () =>
@@ -314,6 +316,7 @@ function App() {
       ...args,
     );
     reload((v) => v + 1);
+    lastWrite.current = Date.now();
     notify("Confirmed on testnet · " + hash);
   }
   async function buy() {
@@ -461,7 +464,7 @@ function App() {
             Strikeline
           </button>
           <nav>
-            {["Trade", "Portfolio", "Vault"].map((t, i) => (
+            {["Trade", "Portfolio", "Vault", "Leaderboard"].map((t, i) => (
               <button
                 key={t}
                 onClick={() => {
@@ -927,6 +930,8 @@ function App() {
               )}
             </section>
           </>
+        ) : page === 3 ? (
+          <Leaderboard user={user} trades={trades} explore={() => go(0)} />
         ) : (
           <>
             <h1>USDC vault</h1>

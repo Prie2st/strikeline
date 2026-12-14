@@ -836,3 +836,110 @@ input:focus-visible {
     min-width: 32px;
   }
 }
+.board table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 22px 0;
+  text-align: right;
+}
+.board th,
+.board td {
+  padding: 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.board th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.board :is(td, th):nth-child(-n + 2) {
+  text-align: left;
+}
+.board :is(td, th):first-child {
+  width: 8%;
+}
+.board .mine {
+  background: #f5f2ff;
+}
+.board .gain {
+  color: #06785d;
+  font-weight: 650;
+}
+.board .loss {
+  color: #b83e4b;
+  font-weight: 650;
+}
+.board .empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 12px;
+}
+.board .empty p,
+.board .primary {
+  margin: 0;
+}
+.boardSync button,
+.board .empty svg {
+  color: var(--purple);
+}
+.board .primary svg {
+  color: white;
+}
+@media (max-width: 1050px) {
+  .bar {
+    gap: 16px;
+  }
+  nav {
+    gap: 12px;
+  }
+}
+@media (max-width: 880px) {
+  .network {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  nav {
+    gap: 3px;
+    font-size: 13px;
+  }
+  .board thead {
+    display: none;
+  }
+  .board tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    border-radius: 10px;
+    padding: 12px;
+    gap: 8px;
+  }
+  .board td {
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+  }
+  .board td:first-child:before {
+    content: "#";
+  }
+  .board td:last-child {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .board td:nth-child(3),
+  .board td:nth-child(4) {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .board td:nth-child(3) {
+    grid-column: 2;
+    text-align: left;
+  }
+  .board td:nth-child(3):after {
+    content: " settled";
+  }
+  .board td:nth-child(4):after {
+    content: " wins";
+  }
+}

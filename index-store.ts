@@ -148,6 +148,11 @@ export async function sync(
     limit: 500,
     ...(saved ? { cursor: saved.cursor } : { startLedger: start }),
   });
+  // RPC bounds the ledger range even when fewer than limit events match.
+  // The high 32 bits of the TOID in an event cursor are the ledger number.
+  if (!/^\d+-\d+$/.test(page.cursor))
+    throw Error("Unknown Stellar cursor format");
+  const through = Number(BigInt(page.cursor.split("-")[0]) >> 32n);
   store.apply(page, start);
-  return page.events.length;
+  return through >= page.latestLedger && page.events.length < 500;
 }

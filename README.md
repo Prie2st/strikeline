@@ -61,6 +61,16 @@ On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-
 
 Run one keeper continuously. It journals creation and purchase events plus a cursor in a local JSON file, retries on subsequent passes and logs successful transaction hashes. Its first scan covers up to 15,000 ledgers. Preserve the journal. Reflector retains about 24 hours. An outage past that period can leave collateral locked indefinitely. There is no fallback to the latest price or admin override.
 
+### Indexer and leaderboard
+
+Local demo mode ranks only the simulated wallet in this browser. Open a position and simulate expiry to populate the board. Testnet mode reads a separate SQLite index. No sample rankings are mixed into testnet data.
+
+After deployment, set `MARKET_ID` and run `npm run indexer` alongside the keeper and web app. The read-only service requires no signing key. It listens on 127.0.0.1:8787. Vite forwards `/api/` to it. A production web host needs the same reverse proxy. Run one writer per database and preserve `.index-<market>.sqlite` across restarts. This prototype targets small datasets.
+
+- `GET /api/positions?user=<address>` returns newest-first history with purchase, settlement and redemption hashes. Portfolio falls back to RPC when the index is missing, stale, behind a recent write or missing positions.
+- `GET /api/leaderboard` ranks wallets by net settled USDC in seven-decimal base units. Each settled position contributes its payout earned minus the purchase premium. Open positions, network fees and vault activity are excluded. Redemption never counts twice. Ties sort by wallet address.
+- Each batch commits event IDs, derived records and the restart cursor together. On first start the indexer reads from the oldest retained RPC ledger. Start it promptly because public RPC only retains about a week. Keep backups. If the cursor expires, recover missing ledgers from an archive before resuming for complete rankings. The displayed start ledger describes coverage. A stale warning means results may be incomplete.
+
 ## Verification
 
 Use Rust 1.100.1, the wasm32v1-none target, Stellar CLI 30.0.1, Soroban SDK 30.0.0 and Stellar JS SDK 17.4.0. Use Git Bash on Windows.
@@ -70,6 +80,7 @@ rustup target add wasm32v1-none
 cargo test --locked
 stellar contract build
 cargo test --locked -p strikeline --features wasm-tests
+npm test
 npm run build
 ```
 
@@ -88,7 +99,7 @@ Use only testnet accounts. Recheck the [Stellar oracle directory](https://develo
 
 1. Run `npm run verify` for read-only feed checks. Confirm the returned ticks are recent.
 2. With a funded testnet Stellar CLI identity and a funded Varial wallet, run `npm run deploy:testnet -- ALIAS PUBLIC_G_ADDRESS` using the alias and wallet address. This submits testnet transactions. The helper builds Wasm, deploys the demo asset if needed, mints 10,000 dUSDC to that wallet for a new token, deploys the market and saves IDs to .env. It refuses to replace a configured market. A preconfigured token requires its own funding. Circle testnet USDC requires a trustline and [faucet](https://faucet.circle.com).
-3. Start `npm run keeper` in a separate terminal. Restart `npm run demo`, select Stellar testnet in Varial and connect. Deposit 5,000 dUSDC in Vault before buying.
+3. Start `npm run keeper` and `npm run indexer` in separate terminals. Restart `npm run demo`, select Stellar testnet in Varial and connect. Deposit 5,000 dUSDC in Vault before buying.
 4. Choose a tradable expiry. Buy Above and Below at the same strike to exercise both paths, then a Range. Wait for the keeper, redeem the winner and check the resulting vault cash. Save the confirmed hashes from the app and keeper. Check each in [Stellar Lab](https://lab.stellar.org) on testnet.
 
 ### Deployment evidence
@@ -101,7 +112,7 @@ No Strikeline contracts have been deployed yet. There are no deposit, purchase, 
 - Contract tests use a mock feed and simulated authorizations. The deployment helper, live keeper, transaction resource budgets, Varial signing and complete testnet lifecycle are unverified.
 - The demo token and LP shares implement direct transfers and balance reads without the full SEP-41 allowance interface. The demo asset has no real value.
 - No verified second feed is configured. The deviation check is tested with compatible mocks. RedStone and Chainlink adapters are unfinished.
-- The keeper journal is internal. Portfolio reads positions directly. There is no public indexer, leaderboard, passkey sponsorship, limit order service or weekly expiry.
+- Indexer tests replay local Soroban events from `tests/contract-events.hex`. The testnet index has yet to process a deployed Strikeline lifecycle. There is no hosted index service, passkey sponsorship, limit order service or weekly expiry.
 
 ## Regulation
 

@@ -16,6 +16,7 @@ export type Trade = Order & {
   id: number;
   cost: number;
   paid: boolean;
+  outcome?: boolean;
   close?: number;
 };
 export type Pool = {
@@ -41,9 +42,10 @@ export const round = (p: number) => +p.toFixed(7);
 export const dollars = (v: bigint) => Number(v) / 1e7;
 export const price = (v: bigint) => Number(v) / 1e14;
 export const won = (o: Trade) =>
-  o.side === "Below"
+  o.outcome ??
+  (o.side === "Below"
     ? o.close! <= o.strike
-    : o.close! > o.strike && (!o.upper || o.close! <= o.upper);
+    : o.close! > o.strike && (!o.upper || o.close! <= o.upper));
 const strike = (n: number) =>
   sc(BigInt(Math.round(n * 1e7)) * 10000000n, { type: "i128" });
 export function encode(o: Order) {
@@ -76,7 +78,54 @@ export async function history(asset: string) {
     }))
     .sort((a: Point, b: Point) => a.t - b.t) as Point[];
 }
-export async function snapshot(user: string): Promise<State> {
+type IndexedTrade = Omit<
+  Trade,
+  "strike" | "upper" | "cost" | "close" | "paid"
+> & {
+  strike: string;
+  upper: string;
+  cost: string;
+  close: string | null;
+  redemption: string | null;
+  won?: boolean;
+};
+async function indexedPositions(
+  user: string,
+  count: number,
+  lastWrite: number,
+): Promise<Trade[] | undefined> {
+  try {
+    const res = await fetch("/api/positions?user=" + encodeURIComponent(user), {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (
+      data.market !== market ||
+      data.status !== "ready" ||
+      !data.updated ||
+      data.updated <= lastWrite ||
+      Date.now() - data.updated > 60000 ||
+      data.rows.length !== count
+    )
+      return;
+    return data.rows.map((t: IndexedTrade, i: number) => {
+      if (t.id !== count - i - 1) throw Error("Position gap");
+      return {
+        ...t,
+        strike: price(BigInt(t.strike)),
+        upper: price(BigInt(t.upper)),
+        cost: dollars(BigInt(t.cost)),
+        paid: !!t.redemption,
+        close: t.close ? price(BigInt(t.close)) : undefined,
+        outcome: t.won,
+      };
+    });
+  } catch {
+    return;
+  }
+}
+export async function snapshot(user: string, lastWrite = 0): Promise<State> {
   const p = await read(market, "pool");
   const pool = {
     cash: dollars(p.cash),
@@ -85,11 +134,12 @@ export async function snapshot(user: string): Promise<State> {
     shares: dollars(p.shares),
     fees: dollars(p.fees),
   };
-  const trades: Trade[] = [];
+
   if (!user) return { ...initial, pool, wallet: 0 };
   const who = addr(user);
   const n = await read(market, "count", who);
-  for (let id = n - 1; id >= 0; id--) {
+  const trades: Trade[] = (await indexedPositions(user, n, lastWrite)) ?? [];
+  for (let id = trades.length ? -1 : n - 1; id >= 0; id--) {
     const pos = await read(market, "position", who, uint(id));
     const o = pos.order;
     const close = price(

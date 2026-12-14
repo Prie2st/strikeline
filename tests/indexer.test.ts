@@ -58,7 +58,7 @@ test("replay Soroban XDR, restart from cursor, settle once and redeem", async (t
       requests.push(req);
       return {
         events: req.cursor ? events.slice(1, 4) : events.slice(0, 3),
-        cursor: req.cursor ? "second" : "first",
+        cursor: req.cursor ? "171798691840-1" : "94489280512-1",
         latestLedger: 40,
         oldestLedger: 10,
         oldestLedgerCloseTime: "",
@@ -66,14 +66,14 @@ test("replay Soroban XDR, restart from cursor, settle once and redeem", async (t
       };
     },
   };
-  await sync(store, client);
+  assert.equal(await sync(store, client), false);
   assert.equal(requests[0].startLedger, 10);
   assert.equal(store.positions(user).length, 2);
   assert.deepEqual(store.leaderboard(), []);
   store.db.close();
   store = new IndexStore(market, file);
-  await sync(store, client);
-  assert.equal(requests[1].cursor, "first");
+  assert.equal(await sync(store, client), true);
+  assert.equal(requests[1].cursor, "94489280512-1");
   assert.equal(store.positions(user).length, 2);
   assert.deepEqual(
     store.positions(user).map((row) => row.won),

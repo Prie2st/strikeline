@@ -28,6 +28,11 @@ with sync_playwright() as playwright:
     click("Redeem $100")
     click("History")
     page.locator(".position").get_by_text("Redeemed", exact=True).wait_for()
+    click("Leaderboard")
+    score = page.locator(".board tbody tr")
+    assert score.count() == 1
+    assert score.locator("td").nth(2).inner_text() == "1"
+    assert score.locator("td").last.inner_text().startswith("+")
     click("Vault")
     click("Deposit")
     click("Withdraw")
@@ -44,6 +49,9 @@ with sync_playwright() as playwright:
     click("Range")
     click("Buy Range")
     page.get_by_text("BTC · Range", exact=False).wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth") == 375
+    click("Leaderboard")
+    assert score.locator("td").nth(2).inner_text() == "1"
     assert page.evaluate("document.documentElement.scrollWidth") == 375
     click("Vault")
     click("Withdraw")
