@@ -1,3 +1,4 @@
+mod economics;
 use super::*;
 use oracle::{Asset, PriceData};
 use soroban_sdk::{
@@ -22,7 +23,11 @@ impl Mock {
         let fault: u32 = e.storage().instance().get(&2u32).unwrap_or(0);
         for i in 0..=records {
             out.push_back(PriceData {
-                price: if fault == 4 { 0 } else { 100 * Q },
+                price: match fault {
+                    4 => 0,
+                    5 if i % 2 == 1 => Q,
+                    _ => 100 * Q,
+                },
                 timestamp: match fault {
                     1 => 6001,
                     2 if i == 4 => 5100,
@@ -56,6 +61,7 @@ struct Fixture {
     feed: Address,
     token: Address,
     red: Option<Address>,
+    backup: Option<Address>,
 }
 fn setup() -> Fixture {
     configured(false)
@@ -94,7 +100,7 @@ fn configured(use_red: bool) -> Fixture {
             admin: user.clone(),
             token: token.clone(),
             feed: feed.clone(),
-            backup,
+            backup: backup.clone(),
             redstone: redstone.clone(),
         },),
     );
@@ -108,6 +114,7 @@ fn configured(use_red: bool) -> Fixture {
         feed,
         token,
         red: redstone,
+        backup,
     }
 }
 fn order(side: Symbol) -> Order {

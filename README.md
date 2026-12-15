@@ -101,6 +101,26 @@ After deployment, set `MARKET_ID` and run `npm run indexer` alongside the keeper
 - `GET /api/leaderboard` ranks wallets by net settled USDC in seven-decimal base units. Each settled position contributes its payout earned minus the purchase premium. Open and voided positions, network fees and vault activity are excluded. Redemption never counts twice. Ties sort by wallet address.
 - Each batch commits event IDs, derived records and the restart cursor together. On first start the indexer reads from the oldest retained RPC ledger. Start it promptly because public RPC only retains about a week. Keep backups. If the cursor expires, recover missing ledgers from an archive before resuming for complete rankings. The displayed start ledger describes coverage. A stale warning means results may be incomplete.
 
+## Economic stress and accounting invariants
+
+The [economic tests](contracts/src/tests/economics.rs) run in both native and compiled Wasm modes in CI. They use synthetic oracle observations and simulated authorization.
+
+| Scenario | Expected result |
+| --- | --- |
+| Correlated price shock | A 1,000 USDC vault takes 26 purchases across seven expiries. At the volatility cap, the far out-of-the-money contracts bring in 25.625 USDC. A 20× price jump makes every position win. All 1,025 USDC of payouts remain covered even as LPs withdraw 90% of shares before settlement and the remainder before redemption. LPs recover just 0.625 USDC in total. |
+| Three simultaneous oracle outages | Missing secondary reports prevent settlement of 48 positions with 480 USDC reserved. Voiding each market releases only its excess reserves. The last LP exits, another deposits, and shuffled refunds restore all four buyers’ premiums without consuming the new deposit. |
+| Mixed trade and liquidity sequences | Eight fixed seeds exercise 96 purchases, partial withdrawals, transfers, deposits, settlements, voids and claims. A separate ledger tracks wallets, shares and individual obligations using quoted premiums and independently evaluated outcomes. The tests compare it with contract state and token balances, exercise rejected operations, and reconcile the original supply after final withdrawal. |
+
+**LP risk.** The correlated scenario loses 99.9375% of initial LP capital. Per-strike and per-expiry limits allow substantial exposure across expiries. The example demonstrates a possible loss under the current rules. It does not estimate its probability. These finite tests do not prove solvency for every state or measure live network costs.
+
+Run just these cases with the commands below. The seed appears in captured output on failure.
+
+```sh
+cargo test --locked -p strikeline economics
+stellar contract build
+cargo test --locked -p strikeline --features wasm-tests economics
+```
+
 ## Verification
 
 The [GitHub Actions workflow](.github/workflows/ci.yml) runs on pushes and pull requests and supports manual runs. The contracts job checks Rust formatting, native tests, Wasm builds and host tests. The web job checks the SQLite indexer, type-checks and builds the frontend, then runs Chromium against the production bundle. Neither job signs transactions or needs credentials.
