@@ -1,12 +1,17 @@
 """Run against npm run demo with MARKET_ID empty."""
+import re
 import shutil
+from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
+
+DEMO_TIME = datetime(2026, 12, 15, 12, 0, 1, tzinfo=timezone.utc)
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
     page = browser.new_page(viewport={"width": 1440, "height": 960})
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.clock.set_fixed_time(DEMO_TIME)
     page.goto("http://localhost:5173/")
 
     def click(name):
@@ -63,5 +68,115 @@ with sync_playwright() as playwright:
     page.get_by_text("$0.1235", exact=False).first.wait_for()
     assert page.evaluate("document.documentElement.scrollWidth") == 375
     assert not errors, errors
+    page.close()
+
+    # Freeze the quote window so orders in a group always share one expiry.
+    for width in (1440, 375):
+        page = browser.new_page(viewport={"width": width, "height": 810})
+        page.set_default_timeout(6000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.clock.set_fixed_time(DEMO_TIME)
+        page.goto("http://localhost:5173/")
+
+        def state():
+            return page.evaluate("JSON.parse(localStorage.getItem('strikeline-local-1'))")
+
+        def check_balances(locked, owed, fees, wallet):
+            saved = state()
+            pool = saved["pool"]
+            for actual, expected in (
+                (pool["locked"], locked), (pool["owed"], owed),
+                (pool["fees"], fees), (saved["wallet"], wallet),
+                (pool["cash"], 15000 - wallet),
+            ):
+                assert abs(actual - expected) < 1e-7, (actual, expected)
+
+        click("Use demo wallet")
+        click("Protect BTC")
+        click("Trade")
+        click("Predict")
+        click("Above")
+        click("Decrease strike")
+        click("Decrease strike")
+        click("Buy Above")
+        trades = state()["trades"]
+        assert len(trades) == 2 and trades[0]["strike"] == trades[1]["strike"]
+        fees = sum(t["cost"] for t in trades)
+        check_balances(200, 0, fees, 10000 - fees)
+        click("Choose outcome")
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_text("2 open positions", exact=False).wait_for()
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        price = dialog.get_by_label("Closing price in USD")
+        apply = dialog.get_by_role("button", name="Apply closing price")
+        for bad in ("", "0", "-1", "1000000001", "1.23456789"):
+            price.fill(bad)
+            assert apply.is_disabled(), bad
+        click("−5%")
+        assert float(price.input_value()) < trades[0]["strike"]
+        click("+5%")
+        assert float(price.input_value()) > trades[0]["strike"]
+        click("At strike")
+        assert float(price.input_value()) == trades[0]["strike"]
+        assert dialog.locator(".scenario-preview strong").first.inner_text() == "$100.00"
+        click("Apply closing price")
+        assert all(t["close"] == t["strike"] for t in state()["trades"])
+        assert "No payout" in page.locator(".position").first.inner_text()
+        check_balances(100, 100, fees, 10000 - fees)
+        click("Redeem $100")
+        check_balances(0, 0, fees, 10100 - fees)
+
+        # A timeout must leave the prior win and redemption intact.
+        for _ in range(2):
+            click("Trade")
+            click("Buy Above")
+        open_trades = state()["trades"][:2]
+        refunds = sum(t["cost"] for t in open_trades)
+        click("Choose outcome")
+        click("Simulate timeout")
+        check_balances(refunds, refunds, fees, 10100 - fees - refunds)
+        assert all(t["voided"] for t in state()["trades"][:2])
+        page.reload()
+        click("Use demo wallet")
+        click("Portfolio")
+        click("Ready")
+        refund = page.get_by_role("button", name=re.compile(r"^Refund \$"))
+        assert refund.count() == 2
+        refund.first.click()
+        remaining = open_trades[1]["cost"]
+        check_balances(remaining, remaining, fees, 10100 - fees - remaining)
+        refund.click()
+        assert refund.count() == 0
+        check_balances(0, 0, fees, 10100 - fees)
+        click("History")
+        assert page.get_by_text("Refunded", exact=True).count() == 2
+        click("Leaderboard")
+        assert page.locator(".board tbody tr td").nth(2).inner_text() == "2"
+        click("Trade")
+        click("Protect BTC")
+        assert state()["trades"][0]["expiry"] > open_trades[0]["expiry"]
+        # Another expiry for BTC stays open when the first one settles.
+        click("Trade")
+        click("4h")
+        click("Predict")
+        click("Range")
+        click("Buy Range")
+        click("Choose outcome")
+        price.fill("47000.1234567")
+        click("Apply closing price")
+        separate, custom = state()["trades"][:2]
+        assert custom["close"] == 47000.1234567
+        assert "close" not in separate and separate["expiry"] != custom["expiry"]
+        click("Choose outcome")
+        click("At strike")
+        payout = dialog.locator(".scenario-preview strong").first
+        assert payout.inner_text() == "$0.00"
+        price.fill(str(separate["upper"]))
+        assert payout.inner_text() == "$100.00"
+        click("Apply closing price")
+        assert state()["trades"][0]["close"] == separate["upper"]
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        assert not errors, errors
+        page.close()
     browser.close()
     print("Desktop and mobile demo flows passed")

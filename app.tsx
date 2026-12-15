@@ -178,7 +178,7 @@ function App() {
   if (!live)
     while (
       state.trades.some(
-        (t) => t.close && t.asset === symbol && t.expiry === end,
+        (t) => (t.close || t.voided) && t.asset === symbol && t.expiry === end,
       )
     )
       end += 300;

@@ -14,7 +14,7 @@ npm run demo
 
 Open the URL printed by Vite, normally http://localhost:5173. Select **Use demo wallet** and **Protect BTC** with the defaults. In Portfolio, select **Simulate expiry**, then **Redeem $100**. Vault shows how this affects LP returns. Reset demo clears this browser's simulated trades and balances.
 
-For a custom demo, open a position and select **Choose outcome** in Portfolio. Enter a closing price or choose a preset to preview the payout after premiums. **Apply closing price** settles all open positions for that asset and expiry. **Simulate timeout** skips the 24-hour wait and releases excess reserves. Use **Refund** on each voided position to return its premium to the demo wallet. New demo purchases start a fresh scenario even if the displayed expiry matches a previous simulation.
+For a custom demo, open a position and select **Choose outcome** in Portfolio. Enter a closing price or choose a preset to preview the payout after premiums. **Apply closing price** settles all open positions for that asset and expiry. **Simulate timeout** skips the 24-hour wait and releases excess reserves. Use **Refund** on each voided position to return its premium to the demo wallet. The demo advances past previously settled or voided expiries for that asset in five-minute steps.
 
 ### Who benefits
 
