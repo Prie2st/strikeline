@@ -4,6 +4,8 @@ Simple price protection and predictions on Stellar. A holder buys a fixed payout
 
 **Status · December 14, 2026** — A local demo, two buildable Soroban contracts and read-only testnet oracle checks are ready. Deployment and wallet transactions are pending the December testnet reset. This is an unaudited hackathon prototype.
 
+Read the [security model and known limitations](SECURITY.md) before signing. For delayed settlements, missed refunds, key incidents or missing history, use the [recovery guide](docs/recovery.md).
+
 ## How to run
 
 Install Node 22.12+ with npm (tested on Node 24.22.3). From the project directory run `npm ci` once. Leave `MARKET_ID` empty. No wallet or credentials are needed for the local demo.
@@ -93,16 +95,11 @@ Route stderr to your log collector and alert on `oracle_disagreement`. The keepe
 
 The 24-hour settlement window matches Reflector’s approximate history. The contract uses ledger time. From expiry until just before expiry + 86,400 seconds, anyone can call `settle` with the usual oracle checks. A recorded close is final. Anyone may call `resolve(user, id)` to unlock losing reserves or record a winning debt even years later, subject to state availability. Winners can redeem as usual.
 
-At the deadline an unsettled market can only be voided. The first successful `void_market(asset, expiry)` releases the full market’s excess reserves in one transaction without querying oracles or looping over trades. For example, with $100 of payouts reserved and $32 of premiums, $68 becomes free and $32 stays reserved for refunds. The vault removes those premiums from earnings. LPs can withdraw free cash without waiting for traders.
+At the deadline an unsettled market can only be voided. The first successful `void_market(asset, expiry)` releases the full market’s excess reserves in one transaction without querying oracles or looping over trades. For example, with $100 of payouts reserved and $32 of premiums, $68 becomes free and $32 stays reserved for refunds. The vault removes those premiums from earnings. LPs can withdraw eligible free cash without waiting for traders, subject to the global cap on other open positions.
 
 Portfolio offers **Settle market** after expiry and **Refund** after the deadline for unsettled trades on testnet. Anyone can submit `refund(user, id)`, which also voids the market if needed and returns the exact premium once to the original wallet. Network fees are separate. Time alone moves no funds. If the keeper is offline, a funded caller must submit the transaction. A restarted keeper voids first, then retries each refund separately so a failed token transfer leaves only that refund pending.
 
-For manual recovery after deployment, set `SIGNER` to a funded testnet alias, `ASSET` to the asset symbol, `EXPIRY` to its Unix timestamp in seconds and `OWNER` and `POSITION_ID` to the purchase wallet and per-wallet position number. Skip the first command if the market is already voided.
-
-```sh
-stellar contract invoke --network testnet --id "$MARKET_ID" --source-account "$SIGNER" -- void_market --asset "$ASSET" --expiry "$EXPIRY"
-stellar contract invoke --network testnet --id "$MARKET_ID" --source-account "$SIGNER" -- refund --user "$OWNER" --id "$POSITION_ID"
-```
+For manual recovery, [inspect the market and position first](docs/recovery.md#inspect-market-state). The [transaction guide](docs/recovery.md#submit-only-the-applicable-action) lists the applicable command and expected state for each outcome.
 
 ### Secondary oracle verification
 
