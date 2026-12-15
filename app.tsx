@@ -1,3 +1,4 @@
+import { DemoExpiry } from "./DemoExpiry";
 import { settlementWindow } from "./recovery";
 import { Leaderboard } from "./Leaderboard";
 import React, { useState, useEffect } from "react";
@@ -335,7 +336,9 @@ function App() {
     if (live) await submit("buy", addr(user), encode(order), usd(maxCost));
     else {
       if (cost > state.wallet) throw Error("Insufficient demo USDC");
-      const open = trades.filter((t) => t.asset === symbol && t.expiry === end);
+      const open = trades.filter(
+        (t) => t.asset === symbol && t.expiry === end && !t.close && !t.voided,
+      );
       const equity = pool.cash - pool.owed;
       if (
         pool.cash - pool.locked < units ||
@@ -370,35 +373,64 @@ function App() {
     go(1);
     window.scrollTo(0, 0);
   }
-  function settle(id: number) {
-    notify("");
+  function settle(id: number, close: number | null) {
+    if (live) return;
     const target = trades.find((t) => t.id === id)!;
-    const close = spots[assets.indexOf(target.asset)] * 0.996;
-    let locked = pool.locked,
-      owed = pool.owed;
+    const nextPool = { ...pool };
     const next = trades.map((t) => {
-      if (t.asset !== target.asset || t.expiry !== target.expiry || t.close)
+      if (
+        t.asset !== target.asset ||
+        t.expiry !== target.expiry ||
+        t.close ||
+        t.voided
+      )
         return t;
-      const r = { ...t, close };
-      if (won(r)) owed += t.units;
-      else locked -= t.units;
-      return r;
+      if (close === null) {
+        nextPool.locked = round(nextPool.locked - t.units + t.cost);
+        nextPool.owed = round(nextPool.owed + t.cost);
+        nextPool.fees = round(nextPool.fees - t.cost);
+        return { ...t, voided: true };
+      }
+      const settled = { ...t, close };
+      if (won(settled)) nextPool.owed = round(nextPool.owed + t.units);
+      else nextPool.locked = round(nextPool.locked - t.units);
+      return settled;
     });
-    save({ ...state, trades: next, pool: { ...pool, locked, owed } });
+    save({ ...state, trades: next, pool: nextPool });
+    filterBy(0);
+    notify(
+      close === null
+        ? "Demo timeout. Premiums are ready to refund."
+        : "Demo market closed at $" + fmt(close, 7) + ".",
+    );
   }
-  async function redeem(id: number) {
-    if (live) return submit("redeem", addr(user), uint(id));
-    const n = trades.find((t) => t.id === id)!.units;
-    notify("Redeemed $" + fmt(n) + " to your demo wallet.");
+  async function claim(t: (typeof trades)[number]) {
+    if (t.paid) return;
+    if (live)
+      return submit(
+        refundable(t) ? "refund" : "redeem",
+        addr(user),
+        uint(t.id),
+      );
+    if (!t.voided && (!t.close || !won(t))) return;
+    const n = t.voided ? t.cost : t.units;
+    notify(
+      (t.voided ? "Refunded" : "Redeemed") +
+        " $" +
+        fmt(n) +
+        " to your demo wallet.",
+    );
     save({
       ...state,
-      trades: trades.map((t) => (t.id === id ? { ...t, paid: true } : t)),
-      wallet: state.wallet + n,
+      trades: trades.map((row) =>
+        row.id === t.id ? { ...row, paid: true } : row,
+      ),
+      wallet: round(state.wallet + n),
       pool: {
         ...pool,
-        cash: pool.cash - n,
-        locked: pool.locked - n,
-        owed: pool.owed - n,
+        cash: round(pool.cash - n),
+        locked: round(pool.locked - n),
+        owed: round(pool.owed - n),
       },
     });
   }
@@ -922,9 +954,7 @@ function App() {
                     ) : refundable(t) ? (
                       <button
                         disabled={busy}
-                        onClick={() =>
-                          action(() => submit("refund", addr(user), uint(t.id)))
-                        }
+                        onClick={() => action(() => claim(t))}
                       >
                         Refund ${fmt(t.cost)}
                       </button>
@@ -949,14 +979,16 @@ function App() {
                           </button>
                         )
                       ) : (
-                        <button onClick={() => settle(t.id)}>
-                          Simulate expiry
-                        </button>
+                        <DemoExpiry
+                          trade={t}
+                          trades={trades}
+                          finish={(close) => settle(t.id, close)}
+                        />
                       )
                     ) : won(t) ? (
                       <button
                         disabled={busy}
-                        onClick={() => action(() => redeem(t.id))}
+                        onClick={() => action(() => claim(t))}
                       >
                         Redeem ${t.units}
                       </button>

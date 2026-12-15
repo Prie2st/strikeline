@@ -943,3 +943,74 @@ input:focus-visible {
     content: " wins";
   }
 }
+
+.demo-actions {
+  display: grid;
+  gap: 8px;
+}
+.position button.customize,
+.position .scenario .row button {
+  background: transparent;
+  color: var(--purple);
+  padding: 3px;
+  font-size: 13px;
+}
+.scenario {
+  width: min(92vw, 420px);
+  border: 0;
+  border-radius: 20px;
+  padding: 24px;
+  color: inherit;
+  box-shadow: 0 18px 80px #19113733;
+}
+.scenario::backdrop {
+  background: #18162e66;
+}
+.position .scenario .row button {
+  width: auto;
+  font-size: 24px;
+  color: var(--muted);
+}
+.scenario > .row strong {
+  color: var(--purple);
+  letter-spacing: 1px;
+  font-size: 12px;
+}
+.scenario h2 {
+  margin: 12px 0 0;
+}
+.scenario p {
+  line-height: 1.5;
+  color: var(--muted);
+  font-weight: 400;
+}
+.scenario input {
+  margin: 8px 0;
+}
+.position .scenario .durations button,
+.position .scenario .timeout {
+  background: #f3f1ff;
+  color: var(--purple);
+  padding: 8px;
+}
+.scenario-preview {
+  background: #f6f7fa;
+  border-radius: 10px;
+  padding: 14px;
+  line-height: 1.9;
+  margin: 16px 0;
+}
+.scenario > button {
+  width: 100%;
+  min-height: 42px;
+}
+.scenario hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 20px 0;
+}
+@media (max-width: 700px) {
+  .demo-actions {
+    grid-column: 2;
+  }
+}

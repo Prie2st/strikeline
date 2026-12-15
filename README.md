@@ -14,6 +14,8 @@ npm run demo
 
 Open the URL printed by Vite, normally http://localhost:5173. Select **Use demo wallet** and **Protect BTC** with the defaults. In Portfolio, select **Simulate expiry**, then **Redeem $100**. Vault shows how this affects LP returns. Reset demo clears this browser's simulated trades and balances.
 
+For a custom demo, open a position and select **Choose outcome** in Portfolio. Enter a closing price or choose a preset to preview the payout after premiums. **Apply closing price** settles all open positions for that asset and expiry. **Simulate timeout** skips the 24-hour wait and releases excess reserves. Use **Refund** on each voided position to return its premium to the demo wallet. New demo purchases start a fresh scenario even if the displayed expiry matches a previous simulation.
+
 ### Who benefits
 
 - Ada holds 10,000 XLM and wants cash if XLM falls before a payment is due. Select Stellar, Protect, a strike and an expiry. A 100-contract position pays 100 test USDC if the condition holds. The premium varies. This fixed payment may cover only part of her loss.
@@ -164,7 +166,7 @@ No Strikeline contracts have been deployed yet. There are no deposit, purchase, 
 
 ## What is mocked or unfinished
 
-- Local mode runs entirely in browser storage. It uses synthetic price paths, floor volatility, simulated balances, simplified timing and a deterministic 0.4% decline on simulated expiry. It never signs a transaction.
+- Local mode runs entirely in browser storage. It uses synthetic price paths, floor volatility, simulated balances, simplified timing and a default 0.4% decline on simulated expiry with optional custom closes and timeouts. It never signs a transaction.
 - Contract tests use a mock feed and simulated authorizations. The deployment helper, live keeper, transaction resource budgets, Varial signing and complete testnet lifecycle are unverified.
 - The demo token and LP shares implement direct transfers and balance reads without the full SEP-41 allowance interface. The demo asset has no real value.
 - Live oracle checks use read-only RPC simulations. The integrated RedStone guard has passed local host and Wasm tests with mock adapters. A post-reset on-chain settlement is still pending.
