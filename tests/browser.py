@@ -18,6 +18,8 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name=name, exact=True).last.click()
 
     click("Use demo wallet")
+    page.get_by_text("How settlement and refunds work").click()
+    page.get_by_text("After 24 hours without settlement", exact=False).wait_for()
     page.locator("#amount").fill("0")
     assert page.get_by_role("button", name="Protect BTC").is_disabled()
     page.locator("#amount").fill("100")
@@ -27,6 +29,9 @@ with sync_playwright() as playwright:
     page.get_by_label("Slippage % (0–20)").fill("0")
     page.locator(".result b").first.wait_for()
     click("Protect BTC")
+    page.locator(".feedback.success").get_by_text("Demo position opened", exact=False).wait_for()
+    click("Dismiss")
+    expect(page.locator(".feedback")).to_have_count(0)
     click("Open")
     click("Simulate expiry")
     click("Ready")
@@ -39,6 +44,7 @@ with sync_playwright() as playwright:
     assert score.locator("td").nth(2).inner_text() == "1"
     assert score.locator("td").last.inner_text().startswith("+")
     click("Vault")
+    page.get_by_text("Capital at risk", exact=True).wait_for()
     click("Deposit")
     click("Withdraw")
     page.locator("#qty").fill("5000")
@@ -71,7 +77,7 @@ with sync_playwright() as playwright:
     page.close()
 
     # Freeze the quote window so orders in a group always share one expiry.
-    for width in (1440, 375):
+    for width in (1440, 375, 320):
         page = browser.new_page(viewport={"width": width, "height": 810})
         page.set_default_timeout(6000)
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -150,6 +156,18 @@ with sync_playwright() as playwright:
         check_balances(0, 0, fees, 10100 - fees)
         click("History")
         assert page.get_by_text("Refunded", exact=True).count() == 2
+        history = page.locator(".history-total")
+        expect(history).to_contain_text("1 won · 1 lost · 2 refunded")
+        expected = 100 - fees
+        sign = "−" if expected < 0 else "+" if expected > 0 else ""
+        expect(history.locator("strong")).to_have_text(f"{sign}${abs(expected):.2f}")
+        picker = page.get_by_label("History asset")
+        picker.select_option("ETH")
+        expect(page.locator(".position")).to_have_count(0)
+        expect(page.get_by_text("No positions in this view.")).to_be_visible()
+        picker.select_option("BTC")
+        expect(page.locator(".position")).to_have_count(4)
+        assert page.evaluate("document.documentElement.scrollWidth") == width
         click("Leaderboard")
         assert page.locator(".board tbody tr td").nth(2).inner_text() == "2"
         click("Trade")

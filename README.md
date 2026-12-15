@@ -16,6 +16,10 @@ Open the URL printed by Vite, normally http://localhost:5173. Select **Use demo 
 
 For a custom demo, open a position and select **Choose outcome** in Portfolio. Enter a closing price or choose a preset to preview the payout after premiums. **Apply closing price** settles all open positions for that asset and expiry. **Simulate timeout** skips the 24-hour wait and releases excess reserves. Use **Refund** on each voided position to return its premium to the demo wallet. The demo advances past previously settled or voided expiries for that asset in five-minute steps.
 
+In **Portfolio → History**, filter by asset to see redeemed wins, settled losses and completed refunds. Closed net subtracts premiums from payouts, counts refunded trades as zero and excludes network fees. Unclaimed wins and refunds stay under **Ready**. The leaderboard includes settled wins before redemption, so its total can differ.
+
+On testnet, follow the wallet, submission and confirmation steps in the status banner. If confirmation is delayed, check the transaction link before submitting again. Indexed positions also link to their available purchase, settlement, redemption, void and refund records on Stellar Expert. The direct RPC fallback shows positions without these historical links.
+
 ### Who benefits
 
 - Ada holds 10,000 XLM and wants cash if XLM falls before a payment is due. Select Stellar, Protect, a strike and an expiry. A 100-contract position pays 100 test USDC if the condition holds. The premium varies. This fixed payment may cover only part of her loss.

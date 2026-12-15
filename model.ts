@@ -16,6 +16,11 @@ export type Trade = Order & {
   id: number;
   cost: number;
   paid: boolean;
+  tx?: string;
+  settlement?: string | null;
+  redemption?: string | null;
+  void_tx?: string | null;
+  refund_tx?: string | null;
   voided?: boolean;
   outcome?: boolean;
   close?: number;

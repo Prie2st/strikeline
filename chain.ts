@@ -1,3 +1,4 @@
+import { trackTransaction } from "./transactions";
 import {
   Account,
   Address,
@@ -40,6 +41,16 @@ export async function send(
   method: string,
   ...args: Arg[]
 ) {
+  return sendTracked(id, user, sign, () => {}, method, ...args);
+}
+export async function sendTracked(
+  id: string,
+  user: string,
+  sign: (s: string) => Promise<string>,
+  progress: (phase: string, hash: string) => void,
+  method: string,
+  ...args: Arg[]
+) {
   const prepared = await server.prepareTransaction(
     tx(await server.getAccount(user), id, method, args),
   );
@@ -47,12 +58,15 @@ export async function send(
     await sign(prepared.toXDR()),
     networkPassphrase,
   );
-  const sent = await server.sendTransaction(signed);
-  if (sent.status !== "PENDING" && sent.status !== "DUPLICATE")
-    throw Error("Submission " + sent.status);
-  const result = await server.pollTransaction(sent.hash, { attempts: 20 });
-  if (result.status !== "SUCCESS") throw Error(result.status + " " + sent.hash);
-  return sent.hash;
+  const hash = Array.from(signed.hash(), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return trackTransaction(
+    hash,
+    () => server.sendTransaction(signed),
+    () => server.pollTransaction(hash, { attempts: 20 }),
+    progress,
+  );
 }
 export const assets = ["BTC", "ETH", "XLM"];
 export const periods = [900, 3600, 14400, 86400];

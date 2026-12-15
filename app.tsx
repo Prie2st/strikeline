@@ -1,3 +1,6 @@
+import { Feedback, type Tone } from "./Feedback";
+import { TransactionIssue } from "./transactions";
+import { HistorySummary, NetAmount, Receipts, net } from "./Portfolio";
 import { exposureLimits } from "./risk";
 import { DemoExpiry } from "./DemoExpiry";
 import { settlementWindow } from "./recovery";
@@ -16,7 +19,6 @@ import {
   Layers,
   Minus,
   Plus,
-  X,
   Check,
   Activity,
   Info,
@@ -35,7 +37,7 @@ import {
   addr,
   uint,
   usd,
-  send,
+  sendTracked,
   type Arg,
 } from "./chain";
 import {
@@ -115,19 +117,30 @@ function App() {
   );
   const [user, login] = useState(""),
     [busy, wait] = useState(false),
-    [message, notify] = useState(""),
+    [message, setMessage] = useState(""),
+    [tone, setTone] = useState<Tone>("success"),
+    [hash, setHash] = useState(""),
+    [historyAsset, selectHistory] = useState("All assets"),
+    [feedFailed, setFeedFailed] = useState(false),
+    [feedRetry, retryFeed] = useState(0),
+    [syncFailed, setSyncFailed] = useState(false),
     [time, tick] = useState(now),
     [revision, reload] = useState(0);
   useEffect(() => {
-    if (!message || live) return;
+    if (!message || live || tone !== "success") return;
     const timer = setTimeout(() => notify(""), 6500);
     return () => clearTimeout(timer);
-  }, [message]);
+  }, [message, tone]);
   const [rows, setRows] = useState<Point[]>([]),
     [quoted, setQuoted] = useState<{ key: string; value: number }>(),
     [prices, setPrices] = useState<number[][]>([]);
   const [filter, filterBy] = useState(0);
   const [phase, setPhase] = useState("");
+  function notify(text: string, status: Tone = "success", receipt = "") {
+    setMessage(text);
+    setTone(status);
+    setHash(receipt);
+  }
   const [quoteFailed, failQuote] = useState(false);
   const [vaultTab, tab] = useState(0),
     [quantity, enter] = useState("500");
@@ -143,12 +156,15 @@ function App() {
     if (!live) return;
     let active = true;
     snapshot(user, lastWrite.current)
-      .then((s) => active && update(s))
-      .catch(
-        () =>
-          active &&
-          notify("Testnet data unavailable. Check the contract configuration."),
-      );
+      .then((s) => {
+        if (active) {
+          update(s);
+          setSyncFailed(false);
+        }
+      })
+      .catch(() => {
+        if (active) setSyncFailed(true);
+      });
     return () => {
       active = false;
     };
@@ -157,13 +173,14 @@ function App() {
     if (!live) return;
     let active = true;
     setRows([]);
+    setFeedFailed(false);
     history(symbol)
       .then((r) => active && setRows(r))
-      .catch(() => active && notify("Reflector history unavailable"));
+      .catch(() => active && setFeedFailed(true));
     return () => {
       active = false;
     };
-  }, [symbol, bucket]);
+  }, [symbol, bucket, feedRetry]);
   const frames = live ? ["15m", "30m", "1h"] : ["15m", "1h", "4h", "1D"];
   const data = (live ? rows : simulated(asset, bucket)).slice(
     -(live ? [4, 7, 13] : [4, 13, 49, 289])[frame],
@@ -269,11 +286,14 @@ function App() {
     (t) => !t.paid && (refundable(t) || (t.close && won(t))),
   );
   const paid = trades.filter((t) => t.paid && !t.voided);
+  const closed = trades.filter((t) => t.paid || (t.close && !won(t)));
   const shown = [
     trades,
     openTrades,
     ready,
-    trades.filter((t) => t.paid || (t.close && !won(t))),
+    closed.filter(
+      (t) => historyAsset === "All assets" || t.asset === historyAsset,
+    ),
   ][filter];
   const total = (items: typeof trades) =>
     items.reduce((sum, t) => sum + (refundable(t) ? t.cost : t.units), 0);
@@ -299,13 +319,26 @@ function App() {
     try {
       await fn();
     } catch (e) {
-      notify(e instanceof Error ? e.message.slice(0, 180) : "Action cancelled");
+      if (e instanceof TransactionIssue) {
+        notify(e.message, e.uncertain ? "uncertain" : "error", e.hash);
+        reload((v) => v + 1);
+      } else {
+        const detail = e instanceof Error ? e.message.slice(0, 180) : "";
+        notify(
+          /reject|cancel|declin/i.test(detail)
+            ? "Wallet request cancelled. No transaction submitted."
+            : detail ||
+                "Request interrupted. Check your wallet before retrying.",
+          "error",
+        );
+      }
     } finally {
       setPhase("");
       wait(false);
     }
   }
   async function connect() {
+    setPhase(user ? "Disconnecting wallet…" : "Connecting wallet…");
     if (user) {
       if (live) await (await import("./wallet")).disconnect();
       login("");
@@ -316,21 +349,37 @@ function App() {
   async function submit(method: string, ...args: Arg[]) {
     setPhase("Preparing transaction…");
     const { sign } = await import("./wallet");
-    const hash = await send(
+    const hash = await sendTracked(
       market,
       user,
       async (envelope) => {
         setPhase("Approve in wallet…");
         const signed = await sign(envelope);
-        setPhase("Confirming on Stellar…");
+        setPhase("Submitting to Stellar…");
         return signed;
+      },
+      (text, id) => {
+        setPhase(text);
+        setHash(id);
       },
       method,
       ...args,
     );
     reload((v) => v + 1);
     lastWrite.current = Date.now();
-    notify("Confirmed on testnet · " + hash);
+    const operation: Record<string, string> = {
+      buy: "Position opened",
+      settle: "Market settled",
+      refund: "Premium refunded",
+      redeem: "Payout redeemed",
+      deposit: "Deposit confirmed",
+      withdraw: "Withdrawal confirmed",
+    };
+    notify(
+      (operation[method] || "Transaction confirmed") + " · Stellar testnet",
+      "success",
+      hash,
+    );
   }
   async function buy() {
     if (!cost || !valid) return;
@@ -374,7 +423,15 @@ function App() {
         },
         trades: [{ ...order, cost, id: trades.length, paid: false }, ...trades],
       });
-      notify("Demo position opened. Simulate the expiry in Portfolio.");
+      notify(
+        "Demo position opened · " +
+          units +
+          " " +
+          symbol +
+          " contracts for $" +
+          fmt(cost) +
+          ". Choose an outcome below.",
+      );
     }
     filterBy(0);
     go(1);
@@ -480,7 +537,12 @@ function App() {
         shares: round(pool.shares + shares),
       },
     });
-    notify(vaultTab ? "Demo withdrawal complete" : "Demo deposit complete");
+    notify(
+      (vaultTab ? "Demo withdrawal complete" : "Demo deposit complete") +
+        " · " +
+        fmt(output, 7) +
+        (vaultTab ? " USDC received" : " shares received"),
+    );
   }
   const cta = (label: string, fn: () => Promise<void>, blocked = false) => (
     <button
@@ -516,7 +578,8 @@ function App() {
               <button
                 key={t}
                 onClick={() => {
-                  notify("");
+                  if (!live) notify("");
+                  selectHistory("All assets");
                   go(i);
                   open(false);
                   filterBy(0);
@@ -547,13 +610,19 @@ function App() {
         </div>
       </header>
       <main className="wrap">
-        {message && (
-          <div className="notice" role="status">
-            {message}
-            <button aria-label="Dismiss" onClick={() => notify("")}>
-              <X size={16} />
-            </button>
-          </div>
+        {(phase || message) && (
+          <Feedback
+            message={phase || message}
+            tone={phase ? "pending" : tone}
+            hash={hash}
+            dismiss={() => notify("")}
+          />
+        )}
+        {syncFailed && (
+          <p className="warning" role="alert">
+            Balances and positions may be out of date.{" "}
+            <button onClick={() => reload((v) => v + 1)}>Refresh data</button>
+          </p>
         )}
         {!page ? (
           <div className="layout">
@@ -609,6 +678,13 @@ function App() {
                     strike={strike}
                     upper={upper}
                   />
+                ) : feedFailed ? (
+                  <p role="alert" className="warning">
+                    Price history unavailable. Trading paused.{" "}
+                    <button onClick={() => retryFeed((i) => i + 1)}>
+                      Retry
+                    </button>
+                  </p>
                 ) : (
                   <p>Waiting for oracle data…</p>
                 )}
@@ -841,6 +917,12 @@ function App() {
                   </b>
                 </div>
                 <div className="row">
+                  Est. net if you win{" "}
+                  <b>
+                    {cost ? <NetAmount amount={round(units - cost)} /> : "—"}
+                  </b>
+                </div>
+                <div className="row">
                   Potential payout<b>{valid ? "$" + fmt(units) : "—"}</b>
                 </div>
               </div>
@@ -868,14 +950,29 @@ function App() {
                           : quoteFailed
                             ? "Quote unavailable. Try another expiry."
                             : cost
-                              ? "You could lose the full premium plus fees."
+                              ? "Maximum loss is the full premium" +
+                                (live ? " plus network fees." : ".")
                               : "Waiting for a tradable quote"}
-                {live &&
-                  " If the market remains unsettled 24 hours after expiry, claim your premium back in Portfolio. Network fees still apply."}
                 {quoteFailed && (
                   <button onClick={() => reload((v) => v + 1)}>Retry</button>
                 )}
               </small>
+              <details className="risk-note">
+                <summary>How settlement and refunds work</summary>
+                <p>
+                  Only the price at expiry counts. Crossing a strike earlier
+                  does not secure a payout. Net estimates use the quoted premium
+                  and exclude network fees.
+                </p>
+                <p>
+                  {live
+                    ? "Missing prices or oracle disagreement can delay settlement."
+                    : "Demo prices and outcomes are simulated."}{" "}
+                  After 24 hours without settlement, claim the original premium
+                  in Portfolio. Even a winning prediction then earns no payout.
+                  Network fees are nonrefundable.
+                </p>
+              </details>
             </section>
           </div>
         ) : page === 1 ? (
@@ -892,8 +989,11 @@ function App() {
                   <small>Ready to claim</small>
                   <strong>${fmt(total(ready))}</strong>
                   <small>
-                    {ready.length} claims · {ready.filter(refundable).length}{" "}
-                    refunds
+                    {ready.length} {ready.length === 1 ? "claim" : "claims"} ·{" "}
+                    {ready.filter(refundable).length}{" "}
+                    {ready.filter(refundable).length === 1
+                      ? "refund"
+                      : "refunds"}
                   </small>
                 </section>
                 <section>
@@ -904,20 +1004,36 @@ function App() {
               </div>
             )}
             <section>
-              <div className="row">
+              <div className="row history-heading">
                 <h2>Positions & history</h2>
                 {!live && user && (
                   <small>Demo USDC · ${fmt(state.wallet)}</small>
                 )}
               </div>
               {user && trades.length > 0 && (
-                <div className="filters">
-                  <Switch
-                    items={["All", "Open", "Ready", "History"]}
-                    value={filter}
-                    onChange={filterBy}
-                  />
+                <div className="history-tools">
+                  <div className="filters">
+                    <Switch
+                      items={["All", "Open", "Ready", "History"]}
+                      value={filter}
+                      onChange={filterBy}
+                    />
+                  </div>
+                  {filter === 3 && (
+                    <select
+                      aria-label="History asset"
+                      value={historyAsset}
+                      onChange={(e) => selectHistory(e.target.value)}
+                    >
+                      {["All assets", ...assets].map((a) => (
+                        <option key={a}>{a}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
+              )}
+              {user && filter === 3 && shown.length > 0 && (
+                <HistorySummary rows={shown} />
               )}
               {!user ? (
                 <div className="empty">
@@ -947,18 +1063,34 @@ function App() {
                           .toISOString()
                           .slice(0, 16)
                           .replace("T", " ")}{" "}
-                        UTC {t.close ? " · Closed at $" + fmt(t.close, 5) : ""}
+                        UTC · ID {t.id}
                       </small>
+                      {t.close ? (
+                        <small>
+                          Closed at ${fmt(t.close, t.asset === "XLM" ? 7 : 2)}
+                        </small>
+                      ) : t.voided ? (
+                        <small>Voided after timeout</small>
+                      ) : null}
+                      <Receipts trade={t} />
                     </div>
-                    <div>
-                      ${fmt(t.cost)} paid
+                    <div className="position-value">
+                      <span>
+                        {t.units} {t.units === 1 ? "contract" : "contracts"} · $
+                        {fmt(t.cost)} paid
+                      </span>
                       <small>
-                        {refundable(t)
+                        {t.voided
                           ? "Premium refund"
                           : t.close
                             ? "$" + fmt(won(t) ? t.units : 0) + " payout"
                             : "$" + fmt(t.units) + " potential payout"}
                       </small>
+                      {(t.voided || !!t.close) && (
+                        <small>
+                          Net <NetAmount amount={net(t)} />
+                        </small>
+                      )}
                     </div>
                     {t.paid ? (
                       <span className="badge green">
@@ -1053,9 +1185,8 @@ function App() {
                   ))}
                 </div>
                 <small>
-                  Withdrawals pause at the global cap until exposure falls or
-                  deposits increase equity. Returns include unsettled premiums.
-                  Open losses may reduce the final return.
+                  Returns include unsettled premiums and may fall after
+                  settlement.
                 </small>
               </section>
               <section className="ticket">
@@ -1064,7 +1195,7 @@ function App() {
                   value={vaultTab}
                   onChange={(i) => {
                     tab(i);
-                    notify("");
+                    if (!live) notify("");
                   }}
                 />
                 <label className="field" htmlFor="qty">
@@ -1107,6 +1238,15 @@ function App() {
                 {user && !!vaultTab && +quantity > balance && (
                   <p className="warning">Amount exceeds your share balance.</p>
                 )}
+                <div className="risk-box">
+                  <strong>
+                    <Shield size={16} /> Capital at risk
+                  </strong>
+                  The vault limits open payouts to 50% of current equity.
+                  Repeated losses can consume more than half your deposit. At
+                  the cap, withdrawals pause until exposure falls or equity
+                  increases.
+                </div>
                 {cta(
                   vaultTab ? "Withdraw" : "Deposit",
                   fund,
