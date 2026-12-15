@@ -51,6 +51,10 @@ Volatility uses the annualized root mean square of consecutive five-minute log r
 
 The contract mints transferable seven-decimal sUSDC shares at (cash − resolved unpaid wins − outstanding void refunds) / shares, starting at one. Each purchase locks its entire possible payout. An asset and expiry may accept up to 20% of current equity, and each exact strike up to 5%, counting both boundaries of a Range. These are admission checks. They do not rebalance after withdrawal or aggregate nearby strikes.
 
+**Global exposure cap.** All assets, strikes, directions and expiries share a single budget. Open exposure is locked reserves minus fixed debts. The vault limits this to 50% of equity (cash minus fixed debts), rounded down in token base units. This leaves half of current equity outside unresolved payouts while allowing two full 20% markets and room for other orders. A purchase must fit before its premium arrives. Each Range counts once globally. Resolution or voiding removes the open exposure and records any unpaid win or refund as a fixed debt. Paying that debt leaves capacity unchanged.
+
+Withdrawals must preserve the same limit. With 1,000 USDC of equity and 498 USDC of open exposure, at most 4 USDC can leave or two more $1 contracts can open. At the cap, LPs must wait for resolution, voiding or deposits before withdrawing. The vault shows the maximum permitted burn for the connected wallet. This limit can delay exits even when the vault holds enough cash to cover every payout.
+
 Withdrawals pay a proportional share of free cash, rounded down. With 1,000 USDC in the pool and 100 locked, burning 10% of the shares returns 90 USDC. Those shares give up their claim to any reserves released later. The final LP can exit once all remaining reserves back fixed winner payouts or refunds. Depositors buy at the higher book value, which includes open premiums. The difference can be substantial when utilization is high. Both operations require a positive signed minimum output. The UI uses 0.5% tolerance.
 
 Resolution releases losing reserves and records winner debts. Redemption sends funds only to the original owner, once. The contract checks that unpaid wins plus pending refunds never exceed locked funds and locked funds never exceed cash. Share returns are cumulative estimates and may include unsettled premiums. Long-lived records use persistent storage with TTL extension.
@@ -109,11 +113,11 @@ The [economic tests](contracts/src/tests/economics.rs) run in both native and co
 
 | Scenario | Expected result |
 | --- | --- |
-| Correlated price shock | A 1,000 USDC vault takes 26 purchases across seven expiries. At the volatility cap, the far out-of-the-money contracts bring in 25.625 USDC. A 20× price jump makes every position win. All 1,025 USDC of payouts remain covered even as LPs withdraw 90% of shares before settlement and the remainder before redemption. LPs recover just 0.625 USDC in total. |
+| Correlated price shock | Of the same 26 orders across seven expiries, 13 fit the global cap. The 1,000 USDC vault collects 12.625 USDC and reserves 505 USDC. Nine attempted 100-share withdrawals are rejected. A one-share exit succeeds. After a 20× price jump all admitted trades win. The LP receives 507.625 USDC across both withdrawals and every winner is paid. |
 | Three simultaneous oracle outages | Missing secondary reports prevent settlement of 48 positions with 480 USDC reserved. Voiding each market releases only its excess reserves. The last LP exits, another deposits, and shuffled refunds restore all four buyers’ premiums without consuming the new deposit. |
 | Mixed trade and liquidity sequences | Eight fixed seeds exercise 96 purchases, partial withdrawals, transfers, deposits, settlements, voids and claims. A separate ledger tracks wallets, shares and individual obligations using quoted premiums and independently evaluated outcomes. The tests compare it with contract state and token balances, exercise rejected operations, and reconcile the original supply after final withdrawal. |
 
-**LP risk.** The correlated scenario loses 99.9375% of initial LP capital. Per-strike and per-expiry limits allow substantial exposure across expiries. The example demonstrates a possible loss under the current rules. It does not estimate its probability. These finite tests do not prove solvency for every state or measure live network costs.
+**LP risk.** In this replay the loss falls from 99.9375% before the cap to 49.2375%. The 50% limit applies to open risk at a point in time. Repeated losses can consume more than half of an initial deposit as settlement frees capacity for new trades. The scenario uses synthetic prices and does not estimate the probability of this loss or prove solvency for every state.
 
 Run just these cases with the commands below. The seed appears in captured output on failure.
 

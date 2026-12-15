@@ -2,7 +2,7 @@
 import re
 import shutil
 from datetime import datetime, timezone
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 DEMO_TIME = datetime(2026, 12, 15, 12, 0, 1, tzinfo=timezone.utc)
 
@@ -176,6 +176,29 @@ with sync_playwright() as playwright:
         click("Apply closing price")
         assert state()["trades"][0]["close"] == separate["upper"]
         assert page.evaluate("document.documentElement.scrollWidth") == width
+        assert not errors, errors
+        # Model other wallets using most of the global budget.
+        page.evaluate("""() => localStorage.setItem("strikeline-local-1", JSON.stringify({
+            pool: {cash: 1000, shares: 1000, locked: 498, owed: 0, fees: 0},
+            wallet: 10000, balance: 100, trades: []
+        }))""")
+        page.reload()
+        click("Use demo wallet")
+        page.get_by_text("allows up to 2 more contracts", exact=False).wait_for()
+        assert page.get_by_role("button", name="Protect BTC").is_disabled()
+        page.locator("#amount").fill("2")
+        expect(page.get_by_role("button", name="Protect BTC")).to_be_enabled()
+        click("Vault")
+        click("Withdraw")
+        page.locator("#qty").fill("10")
+        page.get_by_text("Reduce the withdrawal", exact=False).wait_for()
+        assert page.get_by_role("button", name="Withdraw", exact=True).last.is_disabled()
+        click("Use max")
+        click("Withdraw")
+        page.get_by_text("Demo withdrawal complete").wait_for()
+        assert state()["pool"]["cash"] == 996
+        click("Trade")
+        page.get_by_text("allows up to 0 more contracts", exact=False).wait_for()
         assert not errors, errors
         page.close()
     browser.close()

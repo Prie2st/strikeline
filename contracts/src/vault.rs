@@ -1,5 +1,11 @@
 use super::*;
 impl Pool {
+    // Fixed claims are fully funded and excluded from both sides. Integer
+    // division rounds the 50% ceiling down to a token base unit.
+    pub(super) fn within_cap(&self, additional: i128) -> bool {
+        additional <= (self.cash - self.owed) / 2 - (self.locked - self.owed)
+    }
+
     pub(super) fn save(&self, e: &Env) {
         assert!(
             self.fees >= 0
@@ -7,6 +13,7 @@ impl Pool {
                 && self.owed <= self.locked
                 && self.locked <= self.cash
         );
+        assert!(self.within_cap(0), "global exposure cap");
         assert!(self.shares >= 0 && (self.shares == 0) == (self.cash == self.owed));
         write(e, &Key::Pool, self)
     }

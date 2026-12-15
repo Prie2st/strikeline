@@ -1,3 +1,4 @@
+import { exposureLimits } from "./risk";
 import { DemoExpiry } from "./DemoExpiry";
 import { settlementWindow } from "./recovery";
 import { Leaderboard } from "./Leaderboard";
@@ -280,6 +281,10 @@ function App() {
   const exit = pool.shares ? (pool.cash - pool.locked) / pool.shares : 1;
   const nav = pool.shares ? (pool.cash - pool.owed) / pool.shares : 1;
   const output = vaultOutput(pool, Number(quantity), !!vaultTab);
+  const limits = exposureLimits(pool);
+  const overCap = units > limits.contracts;
+  const maxShares = Math.min(balance, limits.shares);
+  const withdrawalBlocked = !!vaultTab && +quantity > limits.shares;
   const minimum = output
     ? Math.max(1, Math.floor(Math.round(output * 1e7) * 0.995)) / 1e7
     : 0;
@@ -333,6 +338,8 @@ function App() {
       tick(now());
       throw Error("Quote expired. Review the refreshed order before buying.");
     }
+    if (overCap)
+      throw Error("Order exceeds the vault’s 50% global exposure cap.");
     if (live) await submit("buy", addr(user), encode(order), usd(maxCost));
     else {
       if (cost > state.wallet) throw Error("Insufficient demo USDC");
@@ -440,6 +447,8 @@ function App() {
       throw Error(
         "Check amount. Minimum deposit is 1 USDC. Use up to 7 decimals.",
       );
+    if (withdrawalBlocked)
+      throw Error("Withdrawal exceeds the vault’s 50% global exposure cap.");
     if (!output)
       throw Error("This amount would return less than one base unit.");
     if (vaultTab && n === pool.shares && pool.locked > pool.owed)
@@ -838,7 +847,7 @@ function App() {
               {cta(
                 mode ? "Buy " + side : "Protect " + symbol,
                 buy,
-                !valid || !cost,
+                !valid || !cost || overCap,
               )}
               <small className="fine" role="status">
                 <Info size={14} />
@@ -852,11 +861,15 @@ function App() {
                       ? "Enter a positive whole number of contracts."
                       : !slip || +slip < 0 || +slip > 20
                         ? "Set slippage between 0% and 20%."
-                        : quoteFailed
-                          ? "Quote unavailable. Try another expiry."
-                          : cost
-                            ? "You could lose the full premium plus fees."
-                            : "Waiting for a tradable quote"}
+                        : overCap
+                          ? "The 50% global exposure cap allows up to " +
+                            limits.contracts +
+                            " more contracts across all markets."
+                          : quoteFailed
+                            ? "Quote unavailable. Try another expiry."
+                            : cost
+                              ? "You could lose the full premium plus fees."
+                              : "Waiting for a tradable quote"}
                 {live &&
                   " If the market remains unsettled 24 hours after expiry, claim your premium back in Portfolio. Network fees still apply."}
                 {quoteFailed && (
@@ -1022,7 +1035,10 @@ function App() {
                 </p>
                 <div className="summary">
                   {Object.entries({
-                    "Free liquidity": "$" + fmt(pool.cash - pool.locked),
+                    "Open exposure": "$" + fmt(pool.locked - pool.owed),
+                    "Global cap (50% of equity)":
+                      "$" + fmt((pool.cash - pool.owed) / 2),
+                    "Vault withdrawal limit": "$" + fmt(limits.withdrawal, 7),
                     "Reserved payouts": "$" + fmt(pool.locked),
                     "Premiums less voids": "$" + fmt(pool.fees),
                     "Deposit price per share": "$" + fmt(nav, 7),
@@ -1037,8 +1053,9 @@ function App() {
                   ))}
                 </div>
                 <small>
-                  Returns include unsettled premiums. Open losses may reduce the
-                  final return.
+                  Withdrawals pause at the global cap until exposure falls or
+                  deposits increase equity. Returns include unsettled premiums.
+                  Open losses may reduce the final return.
                 </small>
               </section>
               <section className="ticket">
@@ -1055,9 +1072,9 @@ function App() {
                 </label>
                 {user && !!vaultTab && (
                   <div className="row available">
-                    <small>{fmt(balance, 7)} shares available</small>
-                    <button onClick={() => enter(String(balance))}>
-                      Use all
+                    <small>{fmt(maxShares, 7)} shares available</small>
+                    <button onClick={() => enter(String(maxShares))}>
+                      {maxShares < balance ? "Use max" : "Use all"}
                     </button>
                   </div>
                 )}
@@ -1081,13 +1098,21 @@ function App() {
                     later.
                   </p>
                 )}
+                {user && withdrawalBlocked && +quantity <= balance && (
+                  <p className="warning">
+                    Reduce the withdrawal to stay within the 50% global exposure
+                    cap.
+                  </p>
+                )}
                 {user && !!vaultTab && +quantity > balance && (
                   <p className="warning">Amount exceeds your share balance.</p>
                 )}
                 {cta(
                   vaultTab ? "Withdraw" : "Deposit",
                   fund,
-                  !output || (vaultTab ? +quantity > balance : +quantity < 1),
+                  !output ||
+                    withdrawalBlocked ||
+                    (vaultTab ? +quantity > balance : +quantity < 1),
                 )}
               </section>
             </div>

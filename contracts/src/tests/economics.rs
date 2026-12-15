@@ -9,7 +9,7 @@ fn close_at(f: &Fixture, price: i128) {
 }
 
 #[test]
-fn correlated_shock_and_run_on_nearly_fully_reserved_vault() {
+fn correlated_shock_and_withdrawal_run_respect_global_cap() {
     let f = setup();
     let c = StrikelineClient::new(&f.e, &f.id);
     let token = token::Client::new(&f.e, &f.token);
@@ -29,33 +29,36 @@ fn correlated_shock_and_run_on_nearly_fully_reserved_vault() {
             o.units = if market == 6 && i == 1 { 25 } else { 40 };
             let cost = o.units as i128 * USD / 40;
             assert_eq!(c.quote(&o), cost);
-            c.buy(&buyer, &o, &cost);
+            // Replay the same 26 orders as the original uncapped scenario.
+            if market < 3 || (market == 6 && i == 1) {
+                c.buy(&buyer, &o, &cost);
+            } else {
+                assert!(c.try_buy(&buyer, &o, &cost).is_err());
+            }
         }
     }
-    let reserve = 1025 * USD;
-    let free = USD * 5 / 8;
+    let reserve = 505 * USD;
+    let free = 1000 * USD + reserve / 40 - reserve;
     assert_eq!(c.pool().locked, reserve);
     assert_eq!(c.pool().cash, reserve + free);
-    o.strike = 1010 * Q;
-    o.units = 1;
-    assert!(c.try_buy(&buyer, &o, &USD).is_err());
-    assert_eq!(c.count(&buyer), 26);
-    assert!(c.try_withdraw(&f.user, &(1000 * USD), &1).is_err());
+    assert_eq!(c.count(&buyer), 13);
     for _ in 0..9 {
-        assert_eq!(c.withdraw(&f.user, &(100 * USD), &1), free / 10);
+        assert!(c.try_withdraw(&f.user, &(100 * USD), &1).is_err());
     }
+    assert_eq!(c.balance(&f.user), 1000 * USD);
+    assert_eq!(c.withdraw(&f.user, &USD, &1), free / 1000);
     close_at(&f, 2000 * Q);
     f.e.ledger().set_timestamp(8700);
     for market in 0..7 {
         c.settle(&o.asset, &(6900 + market * 300));
     }
-    for id in 0..26 {
+    for id in 0..13 {
         assert!(c.resolve(&buyer, &id));
     }
     assert_eq!(c.pool().owed, reserve);
-    assert_eq!(c.withdraw(&f.user, &(100 * USD), &1), free / 10);
+    assert_eq!(c.withdraw(&f.user, &(999 * USD), &1), free - free / 1000);
     assert_eq!(token.balance(&f.id), reserve);
-    for id in (0..26).rev() {
+    for id in (0..13).rev() {
         c.redeem(&buyer, &id);
     }
     assert_eq!(token.balance(&buyer), 100 * USD + reserve - reserve / 40);
@@ -128,6 +131,7 @@ impl Book {
             (b.cash, b.locked, b.owed, b.shares, b.fees)
         );
         assert!(0 <= p.owed && p.owed <= p.locked && p.locked <= p.cash);
+        assert!(2 * (p.locked - p.owed) <= p.cash - p.owed);
         assert_eq!(p.shares == 0, p.cash == p.owed);
         assert_eq!(token.balance(&f.id), b.cash);
         for i in 0..3 {
@@ -152,7 +156,9 @@ impl Book {
                 let out = part * (p.cash - p.locked) / p.shares;
                 assert!(c.try_withdraw(&self.users[i], &part, &(out + 1)).is_err());
                 self.check(f);
-                if out > 0 {
+                if 2 * (p.locked - p.owed) > p.cash - p.owed - out {
+                    assert!(c.try_withdraw(&self.users[i], &part, &1).is_err());
+                } else if out > 0 {
                     assert_eq!(c.withdraw(&self.users[i], &part, &out), out);
                     self.shares[i] -= part;
                     self.wallets[i] += out;
@@ -390,4 +396,76 @@ fn simultaneous_oracle_outage_and_refunds_across_lp_turnover() {
         assert_eq!(token.balance(buyer), 200 * USD);
     }
     assert_eq!(token.balance(&f.id), 0);
+}
+
+#[test]
+fn cap_spans_assets_wallets_and_ranges_and_reopens_after_resolution() {
+    let f = setup();
+    let c = StrikelineClient::new(&f.e, &f.id);
+    let token = token::Client::new(&f.e, &f.token);
+    let other = Address::generate(&f.e);
+    token.transfer(&f.user, &other, &(100 * USD));
+    let btc = symbol_short!("BTC");
+    let mut o = order(symbol_short!("Above"));
+    for asset in [btc.clone(), symbol_short!("ETH"), symbol_short!("XLM")] {
+        if asset != btc {
+            c.create(&asset, &6900);
+        }
+        o.asset = asset;
+        o.units = 40;
+        for k in 0..4 {
+            o.strike = (1000 + k) * Q;
+            c.buy(&f.user, &o, &USD);
+        }
+    }
+    // 480 open + 26 Range = exactly half of 1,012 pre-trade equity.
+    o.side = symbol_short!("Range");
+    o.strike = 1100 * Q;
+    o.upper = 1101 * Q;
+    o.units = 26;
+    c.buy(&other, &o, &USD);
+    let p = c.pool();
+    assert_eq!(p.locked, 506 * USD);
+    assert_eq!(p.cash, 1012 * USD + 65 * USD / 100);
+    // A near-certain payout would pass if its own premium counted.
+    let extra = Order {
+        strike: Q,
+        units: 1,
+        asset: o.asset.clone(),
+        ..order(symbol_short!("Above"))
+    };
+    assert_eq!(c.quote(&extra), 99 * USD / 100);
+    let before = token.balance(&other);
+    assert!(c.try_buy(&other, &extra, &USD).is_err());
+    assert_eq!(token.balance(&other), before);
+    assert_eq!(c.ticket_count(), 13);
+    assert_eq!(c.count(&other), 1);
+    assert_eq!(c.pool().cash, p.cash);
+    // Largest share burn paying exactly the available 0.65 USDC.
+    let headroom = p.cash - 2 * p.locked;
+    let shares = ((headroom + 1) * p.shares - 1) / (p.cash - p.locked);
+    assert!(c.try_withdraw(&f.user, &(shares + 1), &1).is_err());
+    assert_eq!(c.balance(&f.user), p.shares);
+    assert_eq!(c.withdraw(&f.user, &shares, &1), headroom);
+    assert_eq!(c.pool().cash, 2 * p.locked);
+    // At the boundary a winner reduces both risk and equity. Paying it
+    // changes neither, and voiding the other markets releases their risk.
+    close_at(&f, 2000 * Q);
+    f.e.ledger().set_timestamp(6900);
+    c.settle(&btc, &6900);
+    assert!(c.resolve(&f.user, &0));
+    assert_eq!(c.pool().owed, 40 * USD);
+    assert!(c.pool().within_cap(20 * USD));
+    assert!(!c.pool().within_cap(20 * USD + 1));
+    c.redeem(&f.user, &0);
+    assert!(c.pool().within_cap(20 * USD));
+    assert!(!c.pool().within_cap(20 * USD + 1));
+    f.e.ledger().set_timestamp(6900 + SETTLEMENT_WINDOW);
+    c.void_market(&o.asset, &6900);
+    let v = c.pool();
+    assert_eq!(v.locked - v.owed, 280 * USD);
+    let capacity = (v.cash - v.owed) / 2 - 280 * USD;
+    c.refund(&other, &0);
+    assert!(c.pool().within_cap(capacity));
+    assert!(!c.pool().within_cap(capacity + 1));
 }

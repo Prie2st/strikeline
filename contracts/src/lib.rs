@@ -266,6 +266,8 @@ impl Strikeline {
         let mut p = Self::pool(e.clone());
         let equity = p.cash - p.owed;
         assert!(p.locked + o.payout() <= p.cash && p.shares > 0, "liquidity");
+        // Check before collecting the premium so an order cannot fund itself.
+        assert!(p.within_cap(o.payout()), "global exposure cap");
         limit(&e, &o, 0, equity / 5);
         limit(&e, &o, o.strike, equity / 20);
         if o.upper > 0 {
