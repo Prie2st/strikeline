@@ -67,6 +67,24 @@ On December 14 the read-only testnet check confirmed 14 decimals, USD base, 300-
 
 Run one keeper continuously to maximize the chance of settlement. Each purchase records a persistent, sequential ticket. The keeper scans up to 50 tickets per pass using `ticket_count` and `ticket(index)`, atomically saves pending work and the next index to `.keeper-<market>.json`, and retries failures. Restarting without the journal replays tickets from zero and checks on-chain status before acting. Recovery is independent of RPC event retention. A large backlog takes multiple passes. Archived Soroban entries may require restoration.
 
+### Keeper monitoring
+
+After deployment, run `npm run keeper` with the new contract version. The keeper starts a read-only HTTP server on 127.0.0.1. Set `KEEPER_PORT` to change the default port. A bind failure logs a warning and leaves settlement running. Check the endpoints from the keeper host.
+
+```sh
+curl -fsS http://127.0.0.1:8788/livez
+curl -i http://127.0.0.1:8788/healthz
+curl -fsS http://127.0.0.1:8788/backlog
+```
+
+- **Liveness** returns 200 when the process responds. Monitor this separately from readiness to avoid restarting a working keeper while an oracle is unavailable.
+- **Health** returns 200 when ready and 503 during startup, after 180 seconds without a completed pass, on failed passes, incomplete ticket scans, market creation failures, confirmed oracle incidents or work outstanding for at least 300 seconds after expiry. The JSON includes reasons, pass timestamps and the number of tickets still to scan. A null count means the scan has no reliable result.
+- **Backlog** returns 200 even when degraded. It groups due work by asset and expiry, oldest first, including empty scheduled markets and pending position resolutions or refunds. Each row shows position count, age in seconds, the 24-hour settlement deadline and the most retried pending step when available. Timestamps are Unix seconds. The journal only covers work already discovered, so check scan lag before treating an empty list as complete.
+
+After a failed settlement the keeper simulates `settlement_prices` against the configured contract. It uses the same historical feed selection and validation as settlement. A difference strictly above 1% of the primary price emits a JSON `oracle_disagreement` event on stderr and appears in `alerts`. Prices are integer strings scaled by 10¹⁴. Exactly 1%, missing data and failed diagnostics do not open an incident. The diagnostic wait is capped at five seconds. No prices are substituted.
+
+Route stderr to your log collector and alert on `oracle_disagreement`. The keeper logs one opening per asset and expiry per process, updates the last confirmed observation, and emits `oracle_disagreement_closed` after settlement or voiding. Retry records use `keeper_retry`. The keeper skips duplicate attempts for a blocked market during a pass and continues other markets. A failed refund does not block sibling refunds. Restarting resets incident and retry counters, while pending work survives in the journal. No external notification service is configured.
+
 ### Recovery during downtime
 
 The 24-hour settlement window matches Reflector’s approximate history. The contract uses ledger time. From expiry until just before expiry + 86,400 seconds, anyone can call `settle` with the usual oracle checks. A recorded close is final. Anyone may call `resolve(user, id)` to unlock losing reserves or record a winning debt even years later, subject to state availability. Winners can redeem as usual.
@@ -157,6 +175,7 @@ Use only testnet accounts. Recheck the [Stellar oracle directory](https://develo
 | CHAINLINK_BTC, CHAINLINK_ETH, CHAINLINK_XLM | Hex-encoded 32-byte data IDs for comparison. Reconfirm after reset. |
 | TOKEN_ID | Leave blank for a new demo token or set a seven-decimal asset contract ID. |
 | MARKET_ID | Leave blank until deployment. A populated value enables testnet mode. |
+| KEEPER_PORT | Local keeper monitoring port, default 8788. |
 | KEEPER_SECRET | Funded testnet keeper signing key for the Node process only. |
 
 1. After the reset, recheck all provider addresses and feed IDs. Run `npm run compare:oracles` to reassess coverage and `npm run verify` to check Reflector and RedStone. Deployment repeats the latter and stops before submitting if a feed fails.

@@ -386,6 +386,14 @@ fn redstone_guards_expiry_and_retries_without_changing_payout() {
     let good = report(&f.e, t - 5000, t, raw);
     let late = report(&f.e, t - 1000, t + 1000, raw * 2);
     let high = report(&f.e, t, t, raw + raw / 100 + 1);
+    assert!(c.try_settlement_prices(&o.asset, &6900).is_err());
+    reports(&f, "BTC", &[high.clone()]);
+    assert_eq!(
+        c.settlement_prices(&o.asset, &6900),
+        (101 * Q, Some((raw + raw / 100 + 1) as i128 * 1_000_000))
+    );
+    assert!(c.try_settle(&o.asset, &6900).is_err());
+    assert_eq!(c.price(&o.asset, &6900), Some(0));
     for rows in [
         soroban_sdk::vec![&f.e],
         soroban_sdk::vec![&f.e, late.clone()],

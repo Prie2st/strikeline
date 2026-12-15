@@ -322,14 +322,9 @@ impl Strikeline {
         );
         id
     }
-    pub fn settle(e: Env, asset: Symbol, expiry: u64) -> i128 {
-        let key = Key::Market(asset.clone(), expiry);
-        let now = e.ledger().timestamp();
-        assert!(
-            now >= expiry && now - expiry < SETTLEMENT_WINDOW,
-            "outside settlement window"
-        );
-        assert!(read::<i128>(&e, &key) == Some(0));
+    // Read-only diagnostics use exactly the same feeds and tick selection
+    // as settlement, including RedStone timestamp and signer validation.
+    pub fn settlement_prices(e: Env, asset: Symbol, expiry: u64) -> (i128, Option<i128>) {
         let cfg = config(&e);
         let price = oracle::exact(&e, &cfg.feed, asset.clone(), expiry);
         let secondary = if let Some(red) = cfg.redstone {
@@ -338,6 +333,17 @@ impl Strikeline {
             cfg.backup
                 .map(|b| oracle::exact(&e, &b, asset.clone(), expiry))
         };
+        (price, secondary)
+    }
+    pub fn settle(e: Env, asset: Symbol, expiry: u64) -> i128 {
+        let key = Key::Market(asset.clone(), expiry);
+        let now = e.ledger().timestamp();
+        assert!(
+            now >= expiry && now - expiry < SETTLEMENT_WINDOW,
+            "outside settlement window"
+        );
+        assert!(read::<i128>(&e, &key) == Some(0));
+        let (price, secondary) = Self::settlement_prices(e.clone(), asset.clone(), expiry);
         if let Some(other) = secondary {
             assert!((price - other).abs() * 100 <= price, "oracle disagreement");
         }

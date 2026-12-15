@@ -1,4 +1,5 @@
-import { scan, recover, type Journal } from "./recovery";
+import { KeeperMonitor, monitoringServer, seconds } from "./keeper-monitor";
+import { scan, type Journal } from "./recovery";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -40,24 +41,26 @@ function save() {
   writeFileSync(file + ".tmp", JSON.stringify(store));
   renameSync(file + ".tmp", file);
 }
+const monitor = new KeeperMonitor(store);
+const port = Number(process.env.KEEPER_PORT || 8788);
+if (!Number.isInteger(port) || port < 1 || port > 65535)
+  throw Error("Invalid KEEPER_PORT");
+monitoringServer(monitor)
+  .on("error", () =>
+    console.error("Keeper monitoring unavailable. Check KEEPER_PORT."),
+  )
+  .listen(port, "127.0.0.1");
 async function tick() {
   try {
-    await scan(store, query);
+    monitor.unscanned = await scan(store, query);
   } catch {
+    monitor.unscanned = null;
     console.warn("Ticket sync incomplete. Retrying next pass.");
   }
   save();
-  const now = Math.floor(Date.now() / 1000);
-  for (const [key, entry] of Object.entries(store.pending)) {
-    try {
-      if (await recover(entry, now, query, invoke)) {
-        delete store.pending[key];
-        save();
-      }
-    } catch {
-      console.warn("Pending recovery", entry.asset, entry.expiry);
-    }
-  }
+  await monitor.drain(query, invoke, save);
+  let creationFailures = 0;
+  const now = seconds();
   for (const a of assets)
     for (const p of periods) {
       const t = expiry(now, p);
@@ -69,16 +72,21 @@ async function tick() {
             await invoke("create", ...args);
           store.pending[a + "-" + end] = { asset: a, expiry: end };
         } catch {
+          creationFailures++;
           console.warn("Retrying market", a, end);
         }
       }
     }
   save();
+  monitor.creationFailures = creationFailures;
 }
 do {
+  monitor.begin();
   try {
     await tick();
+    monitor.finish();
   } catch {
+    monitor.finish(true);
     console.warn("Keeper sync failed. Check testnet RPC, cursor and account.");
   }
   await sleep(60000);
